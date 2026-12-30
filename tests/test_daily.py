@@ -67,12 +67,13 @@ class DailyRunTests(TempRepoTestCase):
 
     def test_steps_run_in_order_tests_first(self):
         order = []
+        real_record = daily.cli.record_and_report
         with (
             mock.patch.object(daily, "run_tests", side_effect=lambda: order.append("tests")),
             mock.patch.object(
                 daily.cli,
                 "record_and_report",
-                side_effect=lambda *a: order.append("record"),
+                side_effect=lambda *a: order.append("record") or real_record(*a),
             ),
             mock.patch.object(daily.cli, "print_leaderboard"),
             mock.patch.object(
@@ -129,8 +130,8 @@ class DailyRunTests(TempRepoTestCase):
             status, _, err = self.run_daily("--skip-tests", "--skip-push", "--skip-photos")
         self.assertEqual(status, 1)
         self.assertIn("are saved", err)
-        self.assertIn("Done: scores recorded.", err)
-        self.assertIn("NOT done: scorecard files written, committed.", err)
+        self.assertIn(f"Done: scores recorded for {DATE}.", err)
+        self.assertIn(f"NOT done: scorecard files written for {DATE}, committed.", err)
         self.assertEqual(daily.rounds.current_round(self.league).holes_played, 1)
         self.assertEqual(self.commit_count(), 1)
 
@@ -205,7 +206,10 @@ class DailyRunTests(TempRepoTestCase):
 
     def test_bad_arguments_are_usage_errors(self):
         for argv, message in (
-            (["--dmitri", "4"], "required"),
+            (["--dmitri", "4"], "Give every player's score, or use --paste"),
+            (["--paste", *SCORES], "--paste takes the dates and scores"),
+            (["--paste", "--date", DATE], "--paste takes the dates and scores"),
+            ([*SCORES, "--yes"], "--yes only applies to --paste"),
             (["--date", "24-03-2026", *SCORES], "YYYY-MM-DD"),
             (["--dmitri", "0", "--cara", "3", "--aj", "5", "--bo", "X"], "1-7 or X"),
         ):

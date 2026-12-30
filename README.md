@@ -55,17 +55,24 @@ printf 'scorecards/player_*.png\nscorecards/leaderboard_*.png\n' > .gitignore
 `daily-run.py` refuses to record if the data directory sits inside some other
 repository, this one included, so scores cannot be committed to the wrong place.
 
-`league.json` names the competition and lists two to four players. Each player
-gets a command-line option named after them in lower case, so names are single
-words of letters and digits. The examples below use the players from
-`league.example.json`.
+`league.json` names the competition and lists two to four players. Two optional
+settings serve `--paste`: `grace_hours` (how long after the end of a day a
+player who has not posted is scored X; default 12, which is noon the next day)
+and `chat_names` (a player's display names in the chat, where they differ from
+the name used here).
 
+Each player gets a command-line option named after them in lower case, so
+names are single words of letters and digits. The examples below use the players from
+`league.example.json`.
 
 ## Common commands
 
 ```bash
 # Record a day (the date defaults to today)
 .venv/bin/python wordle-golf.py --date 2026-03-25 --dmitri 4 --cara 3 --aj 5 --bo X
+
+# Record from chat messages copied to the clipboard (see USAGE.md)
+.venv/bin/python wordle-golf.py --paste
 
 # Record interactively
 .venv/bin/python wordle-golf.py
@@ -136,6 +143,8 @@ daily-run.py            launcher for wordle_golf.daily
 wordle_golf/
   league.py             who plays and where the data directory is
   scoring.py            scoring table and input validation (no I/O)
+  shares.py             Wordle results from chat text; which days are ready
+  clipboard.py          read copied text, copy a scorecard image (macOS)
   store.py              SQLite history and the JSON exports
   commentary.py         the one-line comment on each day
   render.py             text card, daily PNG, round summary PNGs
@@ -155,4 +164,7 @@ scripts/ci.sh           the checks CI runs
 - Commentary is chosen at random from the lines that fit the day.
 - PNG text has no emoji: the fonts available to Pillow draw them as empty
   boxes, so they are left out of images and kept in the text cards.
-- Apple Photos import works on macOS only.
+- Apple Photos import and the clipboard work on macOS only (`--paste FILE`
+  works anywhere).
+- `--paste` reads text, not screenshots, and no bot reads the chat for you:
+  you copy the messages and paste the scorecard back yourself.

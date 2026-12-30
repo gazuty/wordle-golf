@@ -19,6 +19,25 @@ class LoadLeagueTests(TempRepoTestCase):
         self.assertEqual(loaded.tournament, "The Example Open")
         self.assertEqual(loaded.paths.db_file, self.paths.root.resolve() / "data" / "scores.db")
 
+    def test_grace_period_and_chat_names(self):
+        self.write({"players": ["Zed", "Amy"]})
+        loaded = league.load_league(self.paths.root)
+        self.assertEqual(loaded.grace_hours, 12.0)
+        self.assertEqual(loaded.chat_name_lookup(), {"Zed": "Zed", "Amy": "Amy"})
+
+        self.write(
+            {
+                "players": ["Zed", "Amy"],
+                "grace_hours": 6,
+                "chat_names": {"Amy": [" Amy R ", "amyr"]},
+            }
+        )
+        loaded = league.load_league(self.paths.root)
+        self.assertEqual(loaded.grace_hours, 6.0)
+        self.assertEqual(
+            loaded.chat_name_lookup(), {"Zed": "Zed", "Amy": "Amy", "Amy R": "Amy", "amyr": "Amy"}
+        )
+
     def test_tournament_name_is_optional(self):
         self.write({"players": ["Zed", "Amy"]})
         self.assertEqual(league.load_league(self.paths.root).tournament, "Wordle Golf")
@@ -48,6 +67,22 @@ class LoadLeagueTests(TempRepoTestCase):
             ({"players": ["Zed", "Amy"], "tournament": "Two\nlines"}, "'tournament' must be"),
             ({"players": ["Zed", "Amy"], "tournament": "x" * 41}, "'tournament' must be"),
             ({"players": ["Zed", "Bartholomew"]}, "1 to 10 letters"),
+            ({"players": ["Zed", "Amy"], "grace_hours": "12"}, "'grace_hours' must be a number"),
+            ({"players": ["Zed", "Amy"], "grace_hours": True}, "'grace_hours' must be a number"),
+            ({"players": ["Zed", "Amy"], "grace_hours": -1}, "between 0 and 72"),
+            ({"players": ["Zed", "Amy"], "grace_hours": 73}, "between 0 and 72"),
+            ({"players": ["Zed", "Amy"], "chat_names": ["Amy"]}, "'chat_names' must map"),
+            ({"players": ["Zed", "Amy"], "chat_names": {"Bob": ["B"]}}, "who is not a player"),
+            ({"players": ["Zed", "Amy"], "chat_names": {"Amy": "A"}}, "must be a list of names"),
+            ({"players": ["Zed", "Amy"], "chat_names": {"Amy": [""]}}, "must be a list of names"),
+            (
+                {"players": ["Zed", "Amy"], "chat_names": {"Amy": ["zed"]}},
+                "given to both Zed and Amy",
+            ),
+            (
+                {"players": ["Zed", "Amy"], "chat_names": {"Amy": ["Z"], "Zed": ["z"]}},
+                "given to both Amy and Zed",
+            ),
         ]
         for content, message in cases:
             with self.subTest(message=message):

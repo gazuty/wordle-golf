@@ -26,6 +26,85 @@ Refused, with nothing written:
 - a date earlier than the latest recorded hole, or in the future
 - an invalid date or attempt count
 
+## Recording from a chat
+
+If the players post their Wordle shares in a chat (for example
+`Wordle 2,020 4/6` followed by the grid), copy the messages and let the tool
+read them:
+
+1. In the chat's desktop app, select the day's messages, from the first
+   player's name to the end of the last share, and copy them.
+2. Run `.venv/bin/python wordle-golf.py --paste`.
+3. Check the preview and answer `y`.
+4. Paste into the chat: the scorecard image is on the clipboard.
+
+```text
+Wordle results found:
+  2026-12-30  Wordle 2,020   Dmitri 4   Cara 4   Aj 3   Bo X (no post)
+Record these? [y/N]
+```
+
+How it reads the text:
+
+- The date comes from the puzzle number, not from when the message was posted.
+- A result belongs to the author named above it, so copy whole messages,
+  including each name and time. A player's chat display name must match their
+  name in `league.json`, or be listed under `chat_names`.
+- A result is never guessed. Only a player's name followed by a time starts
+  that player's message: the time on the next line, or on the same line after
+  a tab or at least two spaces, or in brackets. Any other line with a clock
+  time in it might be the start of someone else's message, so a result below
+  it has no known author and the preview says `Could not tell who posted`.
+  This also catches a player's own message that mentions a time ("see you at
+  8:30") above their result: enter that day by hand.
+- Only the game's own share line, alone on its line, is scored. A result
+  with other words around it ("Finally! Wordle 2,020 4/6", or one player
+  quoting another) or typed by hand ("wordle #2020: 4/6") is listed as
+  `Could not tell who posted`.
+- Text copied with no times at all has no message boundaries, so a result
+  counts only when the player's name is the line directly above it.
+- What the text cannot show, so check the preview for these:
+  - a message from someone outside the league whose header has no time in it;
+  - a quoted reply copied with the quoted player's name and time, or a
+    message that is nothing but another player's name followed by a
+    timestamp: what follows is read as that player's;
+  - a result written in words that do not resemble `Wordle NUMBER N/6` at
+    all: it is not seen, and after the cutoff its author shows as `(no post)`.
+- Other messages, other games and the grids are ignored. `X/6` is a failed
+  Wordle; the `*` of hard mode is ignored.
+- Several days can be pasted at once; they are recorded oldest first. Days
+  already recorded are left alone.
+- Holes are entered in date order. A day older than the latest recorded hole
+  is reported as `NOT recorded and cannot be added`.
+
+When someone has not posted:
+
+- Until the cutoff (the end of the day plus `grace_hours`, by default noon the
+  next day) the day waits, and so do any later days. Paste again later.
+- After the cutoff the missing player is scored X. The preview marks them
+  `(no post)`, so check that you copied the whole day before answering `y`.
+- A day nobody posted for is not a hole. But the text may simply not have
+  included it, and recording a later day closes it for good, so the preview
+  lists such days (`NOTE: no results here for ...`). Answering `y` accepts
+  the gap; `--yes` refuses it. Do not fill a gap by hand before recording an
+  earlier ready day: holes go in date order, so that would close the earlier
+  one.
+
+A day cannot be scored from the text when:
+
+- a player has two different results for it; or
+- it has a result with no known author and a player with no post, who would
+  be scored X although the result may be theirs.
+
+The preview then says `STOPPED at DATE` with the reason. The ready days before
+it are still offered; that day and any later ones are left alone. Enter the
+day by hand (after the earlier days are recorded, since holes go in date
+order), then paste again for the rest.
+
+`--paste FILE` reads a text file instead of the clipboard, and `--yes` skips
+the question. `--paste -` reads standard input and needs `--yes`, because the
+question could not be answered.
+
 ## Viewing
 
 ```bash
@@ -63,6 +142,19 @@ In order:
 4. `git push` from there
 5. import the day's PNG into Apple Photos
 
+`daily-run.py --paste` takes the scores from copied chat messages instead of
+the player options (see "Recording from a chat"). It records every day that is
+ready, commits them together in one commit, imports each scorecard into
+Photos, and leaves the latest scorecard image on the clipboard (also when a
+later step fails, so the scorecard can still be posted). If no day is ready it
+stops there, having changed nothing. If recording fails part-way through
+several days, the summary names the days that were recorded:
+
+```text
+Done: scores recorded for 2026-12-30.
+NOT done: scores recorded for 2026-12-31, committed, pushed, imported into Apple Photos.
+```
+
 Skip steps with `--skip-tests`, `--skip-commit` (which also skips the push),
 `--skip-push` and `--skip-photos`.
 
@@ -79,7 +171,8 @@ duplicate.
 
 | NOT done | Finish with |
 |----------|-------------|
-| scorecard files written | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
+| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text: recorded days are left alone |
+| scorecard files written for DATE | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |
 | imported into Apple Photos | drag `scorecards/DATE.png` into Photos |

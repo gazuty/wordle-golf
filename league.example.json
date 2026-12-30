@@ -1,4 +1,8 @@
 {
   "tournament": "The Example Open",
-  "players": ["Dmitri", "Cara", "Aj", "Bo"]
+  "players": ["Dmitri", "Cara", "Aj", "Bo"],
+  "grace_hours": 12,
+  "chat_names": {
+    "Dmitri": ["Dmitri K"]
+  }
 }

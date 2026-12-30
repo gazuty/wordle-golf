@@ -53,3 +53,56 @@ def captured_output():
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         yield out, err
+
+
+# Chat messages as copied from a chat application, modelled on a real channel:
+# a hard-mode share, another game's results in between, and a late poster.
+# Wordle 2,020 is 2026-12-30.
+CHAT_STACKED = """\
+Bo
+  7:52 AM
+Connections
+Puzzle #1298
+🟪🟪🟪🟪
+🟦🟦🟦🟦
+Aj
+  8:01 AM
+Wordle 2,020 3/6*
+
+⬛⬛⬛⬛⬛
+🟨⬛🟨⬛🟨
+🟩🟩🟩🟩🟩
+Cara
+  8:05 AM
+Wordle 2,020 4/6
+
+⬛⬛⬛⬛⬛
+⬛⬛⬛⬛🟨
+🟨🟩🟨⬛⬛
+🟩🟩🟩🟩🟩
+Cara
+  8:15 AM
+Connections
+Puzzle #1298
+🟪🟪🟪🟪
+Dmitri
+  1:30 PM
+Wordle 2,020 4/6
+
+⬜⬜⬜⬜🟨
+🟩🟩🟩🟩🟩
+"""
+
+# The same day with every player, in the one-line "name  time" layout.
+CHAT_INLINE = """\
+Aj  8:01 AM
+Wordle 2,020 3/6*
+:black_large_square::large_yellow_square:
+Cara  [8:05 AM]
+Wordle 2,020 4/6
+Dmitri  13:30
+Wordle 2,020 4/6
+Bo  9:10 PM
+nice one Dmitri
+Wordle 2,020 X/6
+"""
