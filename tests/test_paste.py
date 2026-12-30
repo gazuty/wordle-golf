@@ -241,6 +241,7 @@ class CliPasteTests(PasteTestCase):
             status, _, err = self.paste("--yes", text=NEXT_DAY + CHAT_INLINE)
         self.assertEqual(status, 1)
         self.assertIn("Recorded before this failure: 2026-12-30.", err)
+        self.assertIn("Failed on 2026-12-31.", err)
         self.assertNotIn("Not reached", err)
         self.assertIn("Error: disk full", err)
 
@@ -370,6 +371,24 @@ class DailyPasteTests(PasteTestCase):
         self.assertEqual(rounds.recorded_dates(self.league), [DAY])
         self.assertIn("no scorecard image for 2026-12-30 to copy", err)
         self.copy_png.assert_not_called()
+
+    def test_a_result_without_an_author_is_never_turned_into_an_x(self):
+        self.at("2027-01-05T09:00")
+        text = CHAT_INLINE.replace("Bo  9:10 PM\nnice one Dmitri\n", "Bo 9:10 PM\n")
+        status, out, err = self.daily("--yes", text=text)
+        self.assertEqual(status, 1)
+        self.assertIn("Done: nothing.", err)
+        self.assertIn("STOPPED at 2026-12-30: a result has no known author", out)
+        self.assertIn("it may belong to Bo.", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [])
+
+    def test_any_failure_after_the_database_reports_the_missing_scorecards(self):
+        # Not an ArtifactError: the summary goes by the files, not the error type.
+        with mock.patch.object(rounds, "_write_artifacts", side_effect=ValueError("bad export")):
+            status, _, err = self.daily("--yes", "--skip-photos")
+        self.assertEqual(status, 1)
+        self.assertIn("Done: scores recorded for 2026-12-30.", err)
+        self.assertIn("NOT done: scorecard files written, committed.", err)
 
     def test_the_scorecard_is_still_copied_when_a_later_step_fails(self):
         failure = cli.PhotosImportError("Photos is not available")

@@ -51,7 +51,8 @@ How it reads the text:
   including each name and time. A player's chat display name must match their
   name in `league.json`, or be listed under `chat_names`.
 - A result is never guessed. Only a player's name followed by a time starts
-  that player's message. Any other line with a clock time in it might be the
+  that player's message: the time on the next line, or on the same line after
+  a tab or at least two spaces, or in brackets. Any other line with a clock time in it might be the
   start of someone else's message, so a result below it has no known author
   and the preview says `Could not tell who posted`. This also catches a
   player's own message that mentions a time ("see you at 8:30") above their
@@ -61,6 +62,10 @@ How it reads the text:
   as `Could not tell who posted`.
 - Text copied with no times at all has no message boundaries, so a result
   counts only when the player's name is the line directly above it.
+- Two things the text cannot show, so check the preview for them: a message
+  from someone outside the league whose header has no time in it, and a
+  quoted reply copied with the quoted player's name and time (the reply would
+  be read as theirs).
 - Other messages, other games and the grids are ignored. `X/6` is a failed
   Wordle; the `*` of hard mode is ignored.
 - Several days can be pasted at once; they are recorded oldest first. Days

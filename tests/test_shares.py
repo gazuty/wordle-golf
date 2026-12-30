@@ -107,12 +107,37 @@ class ParseChatTextTests(unittest.TestCase):
             "Smith, Jane\n  8:30 AM",
             "Sam 🎉\n  8:30 AM",
             "[8:30 AM] Visitor",
+            # Bo talking about other players, or a visitor sharing a player's first name.
+            "Cara at 8:30",
+            "Cara today at 8:30",
+            "Cara 8:30 AM",
+            "Cara May  8:30 AM",
+            "Cara  May 8:30",
+            "Cara\nat 8:30",
         ):
             with self.subTest(line=line):
                 text = f"Bo  8:00 AM\nmorning!\n{line}\nWordle 2,020 5/6\n"
                 parsed = shares.parse_chat_text(text, NAMES)
                 self.assertEqual(parsed.shares, ())
                 self.assertEqual(parsed.unattributed, (Unattributed("Wordle 2,020 5/6", DAY),))
+
+    def test_a_result_on_a_line_with_a_time_is_reported_not_dropped(self):
+        for line in (
+            "Wordle 2,020 2/6 done by 8:05",
+            "8:02 Wordle 2,020 2/6",
+            "[30/12/2026, 08:30] Bo: Wordle 2,020 2/6",
+        ):
+            with self.subTest(line=line):
+                parsed = shares.parse_chat_text(f"Bo  7:00 AM\n{line}\n", NAMES)
+                self.assertEqual(parsed.shares, ())
+                self.assertEqual(parsed.unattributed, (Unattributed(line, DAY),))
+
+    def test_every_result_on_a_line_is_reported(self):
+        line = "Wordle 2,019 3/6 and Wordle 2,020 4/6"
+        parsed = shares.parse_chat_text(f"Bo  7:00 AM\n{line}\n", NAMES)
+        self.assertEqual(
+            parsed.unattributed, (Unattributed(line, "2026-12-29"), Unattributed(line, DAY))
+        )
 
     def test_names_that_start_like_a_day_or_month_are_names(self):
         for name in ("Marcus", "Jan", "May", "Sunny", "April", "Mon"):
@@ -163,6 +188,9 @@ class ParseChatTextTests(unittest.TestCase):
             "Aj\n  Yesterday at 8:01 AM",
             "Aj  Yesterday at 8:01 AM",
             "Aj  Dec 30th at 8:01 AM",
+            "Aj\tWednesday, 30 December 2026 at 8:01 AM",
+            "Aj [8:01 AM]",
+            "Aj\n30/12/2026 08:01",
             "Aj\nMonday 08:01",
         ):
             with self.subTest(header=header):

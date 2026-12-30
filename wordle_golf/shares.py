@@ -35,19 +35,28 @@ _SHARE_IN_TEXT = re.compile(rf"{_RESULT}(?![\d/])")
 # Any clock time. A line holding one may be a message header.
 _CLOCK = re.compile(r"\d{1,2}:\d{2}")
 _TIME = r"\[?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp]\.?[Mm]\.?)?\]?"
-# The words chat applications put before the time on older messages, spelled
-# out in full: a looser pattern would read names such as Marcus or Sunny as dates.
-_WHEN_WORDS = (
-    r"today|yesterday|at|on"
-    r"|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?"
-    r"|sat(?:urday)?|sun(?:day)?"
-    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
-    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
-    r"|\d{1,4}(?:st|nd|rd|th)?|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?"
+# What chat applications put before the time on older messages. The grammar is
+# deliberately narrow (a month needs a day number, "at" needs a date before
+# it): a loose one reads names such as Marcus or May, and ordinary sentences,
+# as dates.
+_WEEKDAY = (
+    r"(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?"
+    r"|sat(?:urday)?|sun(?:day)?)"
 )
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_DAY_NUMBER = r"\d{1,2}(?:st|nd|rd|th)?"
+_YEAR = r"(?:,?\s+\d{4})?"
+_CALENDAR_DATE = (
+    rf"(?:{_MONTH}\.?\s+{_DAY_NUMBER}{_YEAR}|{_DAY_NUMBER}\s+{_MONTH}\.?{_YEAR}"
+    r"|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)"
+)
+_WHEN = rf"(?:today|yesterday|(?:{_WEEKDAY}\.?,?\s+)?{_CALENDAR_DATE}|{_WEEKDAY})"
 # A timestamp and nothing else: "8:01 AM", "[13:30]", "Yesterday at 8:01 AM",
 # "Dec 30th, 2026 at 8:01 AM".
-_TIMESTAMP = re.compile(rf"(?:(?:{_WHEN_WORDS})[.,]?\s+){{0,6}}{_TIME}", re.IGNORECASE)
+_TIMESTAMP = re.compile(rf"(?:{_WHEN},?(?:\s+at)?\s+)?(?P<time>{_TIME})", re.IGNORECASE)
 # A row of a result grid, as emoji or as the ":large_green_square:" names
 # some applications copy instead.
 _GRID_ROW = re.compile(r"(?:[\u2b1b\u2b1c\U0001f7e5-\U0001f7eb\ufe0f\s]|:[a-z_]+_square:)+")
@@ -149,7 +158,10 @@ def parse_chat_text(text: str, names: Mapping[str, str]) -> ParsedText:
     message; a result belongs to the author of the most recent header.
 
     Only a header that is certainly a player's sets the author: their display
-    name followed by a timestamp. Any other line holding a clock time might be
+    name with a timestamp on the next line, or on the same line set apart as
+    applications do it (a tab, two or more spaces, or a bracketed time; "Cara
+    8:30" with one space is as likely a remark about Cara). Any other line
+    holding a clock time might be
     the header of someone else's message, so it makes the author unknown until
     the next certain header. That refuses some results a person could place
     ("see you at 8:30" in a player's own message), which is the intended
@@ -188,6 +200,9 @@ def parse_chat_text(text: str, names: Mapping[str, str]) -> ParsedText:
             follow_up = _TIMESTAMP.fullmatch(line) and _GRID_ROW.fullmatch(above)
             if not follow_up:
                 author = None
+                # A result sharing the line ("08:30 Visitor: Wordle 2,020 3/6")
+                # is still a result someone posted, and must be reported.
+                _collect_result(line, None, found, unattributed)
         else:
             _collect_result(line, author, found, unattributed)
             if not timestamped:
@@ -200,8 +215,15 @@ def _inline_header_author(line: str, lookup: Mapping[str, str]) -> str | None:
     """The player whose one-line header ("Name  8:01 AM") this is, if it is one."""
     folded = line.casefold()
     for name in sorted(lookup, key=len, reverse=True):
+        if not folded.startswith(name):
+            continue
         rest = folded[len(name) :]
-        if folded.startswith(name) and rest[:1].isspace() and _TIMESTAMP.fullmatch(rest.strip()):
+        gap = rest[: len(rest) - len(rest.lstrip())]
+        stamp = _TIMESTAMP.fullmatch(rest.strip())
+        if stamp is None or not gap:
+            continue
+        set_apart = len(gap) > 1 or "\t" in gap or stamp.group("time").startswith("[")
+        if set_apart:
             return lookup[name]
     return None
 
@@ -209,19 +231,20 @@ def _inline_header_author(line: str, lookup: Mapping[str, str]) -> str | None:
 def _collect_result(
     line: str, author: str | None, found: dict[Share, None], unattributed: list[Unattributed]
 ) -> None:
-    """Add the result on ``line``, if there is one, to whichever list it belongs in."""
+    """Add each result on ``line`` to whichever list it belongs in.
+
+    Only a share alone on its line, under a known author, is scored.
+    """
     share = _SHARE_LINE.fullmatch(line)
-    match = share or _SHARE_IN_TEXT.search(line)
-    if match is None:
-        return
-    puzzle = int(re.sub(r"\D", "", match.group(1)))
-    if puzzle > _MAX_PUZZLE:
-        return
-    if share is None or author is None:
-        unattributed.append(Unattributed(line, puzzle_date(puzzle)))
-        return
-    attempts = FAILED_ATTEMPTS if match.group(2) in "Xx" else int(match.group(2))
-    found[Share(author, puzzle, attempts)] = None
+    for match in [share] if share else _SHARE_IN_TEXT.finditer(line):
+        puzzle = int(re.sub(r"\D", "", match.group(1)))
+        if puzzle > _MAX_PUZZLE:
+            continue
+        if share is None or author is None:
+            unattributed.append(Unattributed(line, puzzle_date(puzzle)))
+            continue
+        attempts = FAILED_ATTEMPTS if match.group(2) in "Xx" else int(match.group(2))
+        found[Share(author, puzzle, attempts)] = None
 
 
 def plan_days(

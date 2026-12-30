@@ -275,6 +275,7 @@ def record_from_chat(
             if recorded:
                 done = ", ".join(hole.date for hole in recorded)
                 print(f"Recorded before this failure: {done}.", file=sys.stderr)
+            print(f"Failed on {day.date}.", file=sys.stderr)
             later = ", ".join(later.date for later in plan.days[position + 1 :])
             if later:
                 print(f"Not reached, so NOT recorded: {later}.", file=sys.stderr)

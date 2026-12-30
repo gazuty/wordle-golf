@@ -225,6 +225,12 @@ def build_steps(
     ]
 
 
+def scorecards_exist(paths: Paths, dates: Sequence[str]) -> bool:
+    return all(
+        paths.scorecard_text(day).exists() and paths.scorecard_png(day).exists() for day in dates
+    )
+
+
 def recording_failure_summary(
     recorded: Sequence[str], planned: Sequence[str], *, files_missing: bool
 ) -> tuple[str, list[str]]:
@@ -254,8 +260,10 @@ def run_steps(steps: list[Step], recorded: list[str], planned: list[str], league
                 # Some days reached the database before the failure. For an
                 # ArtifactError that includes the day that failed: its scores
                 # are saved and only the files written after them are missing.
+                # Looking for the files, not at the error type, keeps this true
+                # for any failure between the database and the scorecards.
                 reached, missing = recording_failure_summary(
-                    recorded, planned, files_missing=isinstance(exc, rounds.ArtifactError)
+                    recorded, planned, files_missing=not scorecards_exist(league.paths, recorded)
                 )
                 done.append(reached)
                 not_done[:1] = missing

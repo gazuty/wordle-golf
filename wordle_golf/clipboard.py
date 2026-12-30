@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,7 +30,14 @@ def read_text() -> str:
     """The text currently on the clipboard."""
     try:
         result = subprocess.run(  # noqa: S603 - fixed command
-            [_tool("pbpaste")], check=True, capture_output=True, text=True, encoding="utf-8"
+            [_tool("pbpaste")],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            # pbpaste takes its output encoding from the locale; without this,
+            # a run from launchd or cron can replace every emoji and separator.
+            env={**os.environ, "LC_CTYPE": "UTF-8"},
         )
     except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as exc:
         raise ClipboardError(f"Could not read the clipboard: {exc}") from exc
