@@ -170,17 +170,26 @@ def check_arguments(
     cli.check_paste_arguments(args, parser)
 
 
-def dates_recorded_since(league: League, before: Sequence[str]) -> list[str]:
-    """The dates in the database now that were not there ``before``.
+def dates_recorded_since(
+    league: League, before: Sequence[str], reached: Sequence[str]
+) -> list[str]:
+    """The dates recorded since ``before``, oldest first.
 
-    Asking the database, rather than trusting what a step returned, keeps the
-    summary true when a step fails part-way through several days.
+    The database is asked, because it also knows of a day whose scores were
+    saved before a failure nobody reported as such. ``reached`` (the days the
+    recording step saw succeed) is included too, so a database that cannot be
+    read again never turns recorded days into "nothing".
     """
     try:
-        return [day for day in rounds.recorded_dates(league) if day not in before]
-    except (OSError, sqlite3.Error):
-        # The database cannot be read; the failure being reported says why.
-        return []
+        in_database = [day for day in rounds.recorded_dates(league) if day not in before]
+    except (OSError, sqlite3.Error) as exc:
+        print(
+            f"Warning: the database could not be read again ({exc}). The days listed as "
+            "recorded are those known to have succeeded.",
+            file=sys.stderr,
+        )
+        in_database = []
+    return sorted({*in_database, *reached})
 
 
 def build_steps(
@@ -200,15 +209,19 @@ def build_steps(
 
     def record() -> None:
         before = rounds.recorded_dates(league)
+        reached: list[str] = []
         try:
             if args.paste is None:
                 date_value = args.date or yesterday_string()
                 planned.append(date_value)
                 cli.record_and_report(league, date_value, given)
+                reached.append(date_value)
             else:
-                cli.record_from_chat(league, args.paste, assume_yes=args.yes, planned=planned)
+                cli.record_from_chat(
+                    league, args.paste, assume_yes=args.yes, planned=planned, reached=reached
+                )
         finally:
-            recorded.extend(dates_recorded_since(league, before))
+            recorded.extend(dates_recorded_since(league, before, reached))
 
     def commit() -> None:
         commit_results(paths, recorded)
@@ -225,21 +238,24 @@ def build_steps(
     ]
 
 
-def scorecards_exist(paths: Paths, dates: Sequence[str]) -> bool:
-    return all(
-        paths.scorecard_text(day).exists() and paths.scorecard_png(day).exists() for day in dates
-    )
+def without_scorecards(paths: Paths, dates: Sequence[str]) -> list[str]:
+    """The dates among ``dates`` missing a scorecard file."""
+    return [
+        day
+        for day in dates
+        if not (paths.scorecard_text(day).exists() and paths.scorecard_png(day).exists())
+    ]
 
 
 def recording_failure_summary(
-    recorded: Sequence[str], planned: Sequence[str], *, files_missing: bool
+    recorded: Sequence[str], planned: Sequence[str], files_missing: Sequence[str]
 ) -> tuple[str, list[str]]:
     """What to list as done and as not done when recording failed after reaching the database.
 
-    Every planned day is accounted for: the ones recorded, the one whose
+    Every planned day is accounted for: the ones recorded, the ones whose
     files are missing, and the ones never reached.
     """
-    not_done = ["scorecard files written"] if files_missing else []
+    not_done = [f"scorecard files written for {', '.join(files_missing)}"] if files_missing else []
     unreached = [day for day in planned if day not in recorded]
     if unreached:
         not_done.append(f"{RECORDING_STEP} for {', '.join(unreached)}")
@@ -263,7 +279,7 @@ def run_steps(steps: list[Step], recorded: list[str], planned: list[str], league
                 # Looking for the files, not at the error type, keeps this true
                 # for any failure between the database and the scorecards.
                 reached, missing = recording_failure_summary(
-                    recorded, planned, files_missing=not scorecards_exist(league.paths, recorded)
+                    recorded, planned, without_scorecards(league.paths, recorded)
                 )
                 done.append(reached)
                 not_done[:1] = missing

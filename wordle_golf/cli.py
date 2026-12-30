@@ -239,18 +239,24 @@ def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) 
     if plan.skipped:
         lines.append(
             f"NOTE: no results here for {', '.join(plan.skipped)}. "
-            "Recording the days above means those can never be added."
+            "Once a later day is recorded or entered, those can never be added."
         )
     return lines
 
 
 def record_from_chat(
-    league: League, source: str, *, assume_yes: bool, planned: list[str] | None = None
+    league: League,
+    source: str,
+    *,
+    assume_yes: bool,
+    planned: list[str] | None = None,
+    reached: list[str] | None = None,
 ) -> list[Hole]:
     """Show what the copied chat text contains, confirm, then record each ready day.
 
-    ``planned``, when given, receives the dates about to be recorded once the
-    plan is confirmed, so a caller can say which were not reached after a failure.
+    The two lists, when given, let a caller give a true account after a
+    failure: ``planned`` receives the dates about to be recorded once the plan
+    is confirmed, and ``reached`` each date as its scores reach the database.
     """
     parsed, plan = rounds.plan_from_chat(league, read_chat_text(source))
     if not parsed.shares and not parsed.unattributed:
@@ -267,11 +273,15 @@ def record_from_chat(
 
     if planned is not None:
         planned.extend(day.date for day in plan.days)
+    reached = [] if reached is None else reached
     recorded: list[Hole] = []
     for position, day in enumerate(plan.days):
         try:
             recorded.append(record_and_report(league, day.date, dict(day.attempts)))
-        except USER_ERRORS:
+            reached.append(day.date)
+        except USER_ERRORS as exc:
+            if isinstance(exc, rounds.ArtifactError):
+                reached.append(day.date)  # the scores are saved; only files are missing
             if recorded:
                 done = ", ".join(hole.date for hole in recorded)
                 print(f"Recorded before this failure: {done}.", file=sys.stderr)

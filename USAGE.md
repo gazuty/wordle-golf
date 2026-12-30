@@ -52,14 +52,15 @@ How it reads the text:
   name in `league.json`, or be listed under `chat_names`.
 - A result is never guessed. Only a player's name followed by a time starts
   that player's message: the time on the next line, or on the same line after
-  a tab or at least two spaces, or in brackets. Any other line with a clock time in it might be the
-  start of someone else's message, so a result below it has no known author
-  and the preview says `Could not tell who posted`. This also catches a
-  player's own message that mentions a time ("see you at 8:30") above their
-  result: enter that day by hand.
-- Only a share alone on its line is scored. A result with other words around
-  it ("Finally! Wordle 2,020 4/6", or one player quoting another) is listed
-  as `Could not tell who posted`.
+  a tab or at least two spaces, or in brackets. Any other line with a clock
+  time in it might be the start of someone else's message, so a result below
+  it has no known author and the preview says `Could not tell who posted`.
+  This also catches a player's own message that mentions a time ("see you at
+  8:30") above their result: enter that day by hand.
+- Only the game's own share line, alone on its line, is scored. A result
+  with other words around it ("Finally! Wordle 2,020 4/6", or one player
+  quoting another) or typed by hand ("wordle #2020: 4/6") is listed as
+  `Could not tell who posted`.
 - Text copied with no times at all has no message boundaries, so a result
   counts only when the player's name is the line directly above it.
 - Two things the text cannot show, so check the preview for them: a message
@@ -166,7 +167,7 @@ duplicate.
 | NOT done | Finish with |
 |----------|-------------|
 | scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text: recorded days are left alone |
-| scorecard files written | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
+| scorecard files written for DATE | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |
 | imported into Apple Photos | drag `scorecards/DATE.png` into Photos |

@@ -26,6 +26,12 @@ def _tool(name: str) -> str:
     return found
 
 
+def _utf8_environment() -> dict[str, str]:
+    """The environment with a UTF-8 character type; LC_ALL would override it, so it goes."""
+    environment = {name: value for name, value in os.environ.items() if name != "LC_ALL"}
+    return {**environment, "LC_CTYPE": "UTF-8"}
+
+
 def read_text() -> str:
     """The text currently on the clipboard."""
     try:
@@ -37,7 +43,7 @@ def read_text() -> str:
             encoding="utf-8",
             # pbpaste takes its output encoding from the locale; without this,
             # a run from launchd or cron can replace every emoji and separator.
-            env={**os.environ, "LC_CTYPE": "UTF-8"},
+            env=_utf8_environment(),
         )
     except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as exc:
         raise ClipboardError(f"Could not read the clipboard: {exc}") from exc

@@ -12,11 +12,13 @@ class ClipboardTests(TempRepoTestCase):
         with (
             mock.patch.object(clipboard.shutil, "which", return_value="/usr/bin/pbpaste"),
             mock.patch.object(clipboard.subprocess, "run", return_value=completed) as run,
+            mock.patch.dict("os.environ", {"LC_ALL": "C"}),
         ):
             self.assertEqual(clipboard.read_text(), "Bo\nWordle 2,020 4/6\n")
         self.assertEqual(run.call_args.args[0], ["/usr/bin/pbpaste"])
         # Without a UTF-8 locale pbpaste replaces the emoji and separators.
         self.assertEqual(run.call_args.kwargs["env"]["LC_CTYPE"], "UTF-8")
+        self.assertNotIn("LC_ALL", run.call_args.kwargs["env"])
 
     def test_without_the_macos_tools_the_error_says_so(self):
         with mock.patch.object(clipboard.shutil, "which", return_value=None):

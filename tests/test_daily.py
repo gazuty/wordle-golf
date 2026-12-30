@@ -131,7 +131,7 @@ class DailyRunTests(TempRepoTestCase):
         self.assertEqual(status, 1)
         self.assertIn("are saved", err)
         self.assertIn(f"Done: scores recorded for {DATE}.", err)
-        self.assertIn("NOT done: scorecard files written, committed.", err)
+        self.assertIn(f"NOT done: scorecard files written for {DATE}, committed.", err)
         self.assertEqual(daily.rounds.current_round(self.league).holes_played, 1)
         self.assertEqual(self.commit_count(), 1)
 

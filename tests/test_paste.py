@@ -1,5 +1,6 @@
 """The --paste flow in both command lines: preview, confirmation, recording."""
 
+import sqlite3
 import subprocess
 import unittest
 from datetime import datetime
@@ -366,7 +367,9 @@ class DailyPasteTests(PasteTestCase):
         self.assertEqual(status, 1)
         self.assertIn("Done: scores recorded for 2026-12-30.", err)
         self.assertIn(
-            "NOT done: scorecard files written, scores recorded for 2026-12-31, committed.", err
+            "NOT done: scorecard files written for 2026-12-30, "
+            "scores recorded for 2026-12-31, committed.",
+            err,
         )
         self.assertEqual(rounds.recorded_dates(self.league), [DAY])
         self.assertIn("no scorecard image for 2026-12-30 to copy", err)
@@ -388,7 +391,36 @@ class DailyPasteTests(PasteTestCase):
             status, _, err = self.daily("--yes", "--skip-photos")
         self.assertEqual(status, 1)
         self.assertIn("Done: scores recorded for 2026-12-30.", err)
-        self.assertIn("NOT done: scorecard files written, committed.", err)
+        self.assertIn("NOT done: scorecard files written for 2026-12-30, committed.", err)
+
+    def test_a_database_that_cannot_be_read_again_does_not_erase_what_was_recorded(self):
+        self.at("2027-01-01T09:00")
+        real = rounds.recorded_dates
+        calls = []
+
+        def readable_once(league):
+            calls.append(league)
+            if len(calls) > 2:  # the read before recording and the plan's read succeed
+                raise sqlite3.OperationalError("database is locked")
+            return real(league)
+
+        with (
+            mock.patch.object(rounds, "recorded_dates", readable_once),
+            mock.patch.object(daily, "import_to_photos") as photos,
+        ):
+            status, _, err = self.daily("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 0)
+        self.assertIn("Warning: the database could not be read again (database is locked)", err)
+        self.assertEqual(self.log(), ["Add Wordle Golf results for 2026-12-30, 2026-12-31", "init"])
+        self.assertEqual(photos.call_count, 1)
+
+    def test_a_hand_typed_result_stops_the_day_instead_of_becoming_an_x(self):
+        self.at("2027-01-05T09:00")
+        text = CHAT_INLINE.replace("Wordle 2,020 X/6", "wordle 2020 5/6")
+        status, out, _ = self.daily("--yes", text=text)
+        self.assertEqual(status, 1)
+        self.assertIn("Could not tell who posted: wordle 2020 5/6 (2026-12-30)", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [])
 
     def test_the_scorecard_is_still_copied_when_a_later_step_fails(self):
         failure = cli.PhotosImportError("Photos is not available")

@@ -28,9 +28,14 @@ _MAX_PUZZLE = 99_999
 # varies with the sharer's locale.
 _RESULT = r"Wordle\s+(\d{1,3}(?:[,.\u00a0\u202f ]?\d{3})*)\s+([1-6Xx])/6"
 _SHARE_LINE = re.compile(rf"{_RESULT}\*?")
-# The same thing inside other text ("Finally! Wordle 2,020 4/6", or a quoted
-# result). Whose result it is cannot be known, so it is reported, never scored.
-_SHARE_IN_TEXT = re.compile(rf"{_RESULT}(?![\d/])")
+# Anything that reads as a result without being the game's own line: inside
+# other text ("Finally! Wordle 2,020 4/6", a quoted result) or typed by hand
+# ("wordle #2020: 4/6"). It is reported, never scored and never ignored: its
+# author must not be given an X as if they had posted nothing.
+_RESULT_LIKE = re.compile(
+    r"wordle\W{0,3}(\d{1,3}(?:[,.\u00a0\u202f ]?\d{3})*)\W{0,3}([1-6x])\s*/\s*6(?![\d/])",
+    re.IGNORECASE,
+)
 
 # Any clock time. A line holding one may be a message header.
 _CLOCK = re.compile(r"\d{1,2}:\d{2}")
@@ -161,11 +166,11 @@ def parse_chat_text(text: str, names: Mapping[str, str]) -> ParsedText:
     name with a timestamp on the next line, or on the same line set apart as
     applications do it (a tab, two or more spaces, or a bracketed time; "Cara
     8:30" with one space is as likely a remark about Cara). Any other line
-    holding a clock time might be
-    the header of someone else's message, so it makes the author unknown until
-    the next certain header. That refuses some results a person could place
-    ("see you at 8:30" in a player's own message), which is the intended
-    trade: an unplaced result is reported, a misplaced one is a wrong score.
+    holding a clock time might be the header of someone else's message, so it
+    makes the author unknown until the next certain header. That refuses some
+    results a person could place ("see you at 8:30" in a player's own
+    message), which is the intended trade: an unplaced result is reported, a
+    misplaced one is a wrong score.
 
     Text with no clock times at all has no headers to go by. There a result
     counts only when a player's name is the line directly above it.
@@ -222,7 +227,9 @@ def _inline_header_author(line: str, lookup: Mapping[str, str]) -> str | None:
         stamp = _TIMESTAMP.fullmatch(rest.strip())
         if stamp is None or not gap:
             continue
-        set_apart = len(gap) > 1 or "\t" in gap or stamp.group("time").startswith("[")
+        # Brackets count only directly after the name: "Cara Sun [8:30]" is
+        # more likely someone called Cara Sun than Cara on a Sunday.
+        set_apart = len(gap) > 1 or "\t" in gap or rest.lstrip().startswith("[")
         if set_apart:
             return lookup[name]
     return None
@@ -236,7 +243,7 @@ def _collect_result(
     Only a share alone on its line, under a known author, is scored.
     """
     share = _SHARE_LINE.fullmatch(line)
-    for match in [share] if share else _SHARE_IN_TEXT.finditer(line):
+    for match in [share] if share else _RESULT_LIKE.finditer(line):
         puzzle = int(re.sub(r"\D", "", match.group(1)))
         if puzzle > _MAX_PUZZLE:
             continue
@@ -265,8 +272,9 @@ def plan_days(
     The days before it are still planned.
 
     A day nobody posted for does not appear in the text. It is not a hole,
-    but it is listed in ``skipped``, because the text may simply not have
-    included it and recording a later day closes it for good.
+    but it is listed in ``skipped`` when it lies before a planned or stopped
+    day, because the text may simply not have included it and recording a
+    later day closes it for good.
     """
     by_day: dict[str, dict[str, set[int]]] = {}
     for share in shares:
@@ -311,7 +319,7 @@ def plan_days(
         tuple(already),
         tuple(too_late),
         tuple(future),
-        _skipped_dates(latest, [day.date for day in days]),
+        _skipped_dates(latest, [day.date for day in days], stopped),
     )
 
 
@@ -333,12 +341,19 @@ def _any_of(names: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
-def _skipped_dates(latest: str | None, planned: Sequence[str]) -> tuple[str, ...]:
-    """Dates between the latest recorded hole and the last planned day that are neither."""
-    if not planned:
+def _skipped_dates(
+    latest: str | None, planned: Sequence[str], stopped: Stopped | None
+) -> tuple[str, ...]:
+    """Unplanned dates between the latest recorded hole and the last day to be entered.
+
+    That last day is the stopped one when there is one: it is to be entered
+    by hand, which closes the days before it just as recording does.
+    """
+    ends = [*planned, *([stopped.date] if stopped else [])]
+    if not ends:
         return ()
-    cursor = date.fromisoformat(latest or planned[0]) + timedelta(days=1)
-    last = date.fromisoformat(planned[-1])
+    cursor = date.fromisoformat(latest or ends[0]) + timedelta(days=1)
+    last = date.fromisoformat(ends[-1])
     skipped = []
     while cursor < last:
         if cursor.isoformat() not in planned:

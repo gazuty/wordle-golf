@@ -114,6 +114,7 @@ class ParseChatTextTests(unittest.TestCase):
             "Cara May  8:30 AM",
             "Cara  May 8:30",
             "Cara\nat 8:30",
+            "Cara Sun [8:30 AM]",
         ):
             with self.subTest(line=line):
                 text = f"Bo  8:00 AM\nmorning!\n{line}\nWordle 2,020 5/6\n"
@@ -159,6 +160,10 @@ class ParseChatTextTests(unittest.TestCase):
             "Wordle 2,020 2/6 from Aj, unbelievable",
             "Finally! Wordle 2,020 2/6",
             "did you see: Wordle 2,020 2/6 🎉",
+            # Typed by hand rather than shared from the game.
+            "wordle 2,020 2/6",
+            "Wordle #2020: 2/6",
+            "WORDLE 2020 - 2 / 6",
         ):
             with self.subTest(line=line):
                 parsed = shares.parse_chat_text(f"Bo  9:10 PM\n{line}\n", NAMES)
@@ -289,6 +294,11 @@ class PlanDaysTests(unittest.TestCase):
         self.assertEqual(plan.skipped, ("2026-12-27", "2026-12-29", "2026-12-30"))
         # With nothing recorded yet, only gaps inside the plan count.
         plan = self.plan(found, "2027-01-02T09:00")
+        self.assertEqual(plan.skipped, ("2026-12-29", "2026-12-30"))
+        # A day to be entered by hand closes the days before it too.
+        conflict = [Share("Bo", 2021, 5), Share("Bo", 2021, 3)]
+        plan = self.plan(conflict, "2027-01-02T09:00", recorded=["2026-12-28"])
+        self.assertEqual((plan.days, plan.stopped.date), ((), "2026-12-31"))
         self.assertEqual(plan.skipped, ("2026-12-29", "2026-12-30"))
         # A gap after the last planned day is still open, so it is not listed.
         plan = self.plan(self.day(2018, **everyone), "2027-01-02T09:00", recorded=["2026-12-27"])
