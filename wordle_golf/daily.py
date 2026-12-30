@@ -184,12 +184,17 @@ def dates_recorded_since(league: League, before: Sequence[str]) -> list[str]:
 
 
 def build_steps(
-    args: argparse.Namespace, league: League, given: dict[str, int], recorded: list[str]
+    args: argparse.Namespace,
+    league: League,
+    given: dict[str, int],
+    recorded: list[str],
+    planned: list[str],
 ) -> list[Step]:
     """The steps in order, as (name in the summary, whether to run it, the step).
 
-    ``recorded`` is filled by the recording step with each date it records,
-    including when it then fails; the later steps act on every one of them.
+    The recording step fills ``recorded`` with each date it records and
+    ``planned`` with each date it set out to, including when it then fails;
+    the later steps act on every recorded date.
     """
     paths = league.paths
 
@@ -197,9 +202,11 @@ def build_steps(
         before = rounds.recorded_dates(league)
         try:
             if args.paste is None:
-                cli.record_and_report(league, args.date or yesterday_string(), given)
+                date_value = args.date or yesterday_string()
+                planned.append(date_value)
+                cli.record_and_report(league, date_value, given)
             else:
-                cli.record_from_chat(league, args.paste, assume_yes=args.yes)
+                cli.record_from_chat(league, args.paste, assume_yes=args.yes, planned=planned)
         finally:
             recorded.extend(dates_recorded_since(league, before))
 
@@ -218,7 +225,22 @@ def build_steps(
     ]
 
 
-def run_steps(steps: list[Step], recorded: list[str], league: League) -> int:
+def recording_failure_summary(
+    recorded: Sequence[str], planned: Sequence[str], *, files_missing: bool
+) -> tuple[str, list[str]]:
+    """What to list as done and as not done when recording failed after reaching the database.
+
+    Every planned day is accounted for: the ones recorded, the one whose
+    files are missing, and the ones never reached.
+    """
+    not_done = ["scorecard files written"] if files_missing else []
+    unreached = [day for day in planned if day not in recorded]
+    if unreached:
+        not_done.append(f"{RECORDING_STEP} for {', '.join(unreached)}")
+    return f"{RECORDING_STEP} for {', '.join(recorded)}", not_done
+
+
+def run_steps(steps: list[Step], recorded: list[str], planned: list[str], league: League) -> int:
     """Run the wanted steps in order, stopping at the first failure with a summary."""
     done: list[str] = []
     for position, (name, wanted, step) in enumerate(steps):
@@ -232,12 +254,11 @@ def run_steps(steps: list[Step], recorded: list[str], league: League) -> int:
                 # Some days reached the database before the failure. For an
                 # ArtifactError that includes the day that failed: its scores
                 # are saved and only the files written after them are missing.
-                done.append(f"{name} for {', '.join(recorded)}")
-                not_done[0] = (
-                    "scorecard files written"
-                    if isinstance(exc, rounds.ArtifactError)
-                    else "the remaining days recorded"
+                reached, missing = recording_failure_summary(
+                    recorded, planned, files_missing=isinstance(exc, rounds.ArtifactError)
                 )
+                done.append(reached)
+                not_done[:1] = missing
             print(f"Error: {exc}", file=sys.stderr)
             print(f"Done: {', '.join(done) or 'nothing'}.", file=sys.stderr)
             print(f"NOT done: {', '.join(not_done)}.", file=sys.stderr)
@@ -275,7 +296,9 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
             return 1
 
     recorded: list[str] = []
-    status = run_steps(build_steps(args, league, given, recorded), recorded, league)
+    planned: list[str] = []
+    steps = build_steps(args, league, given, recorded, planned)
+    status = run_steps(steps, recorded, planned, league)
     if recorded and args.paste is not None:
         # Whatever happened to the later steps, the scorecard can still be posted.
         cli.copy_scorecard_for_pasting(league, recorded[-1])

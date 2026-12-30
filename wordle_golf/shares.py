@@ -23,31 +23,34 @@ _PUZZLE_ZERO = date(2021, 6, 19)
 # Far beyond any real puzzle (about 270 years); larger numbers are jokes or typos.
 _MAX_PUZZLE = 99_999
 
-# The share line as the game writes it, at the start of a line:
-# "Wordle 2,020 4/6", "Wordle 2020 X/6*" (the asterisk marks hard mode). The
-# thousands separator varies with the sharer's locale. A share quoted in the
-# middle of someone's sentence is deliberately not matched.
-_SHARE = re.compile(r"Wordle\s+(\d{1,3}(?:[,.\u00a0\u202f ]?\d{3})*)\s+([1-6Xx])/6(?![\d/])")
+# The share line as the game writes it, alone on its line: "Wordle 2,020 4/6",
+# "Wordle 2020 X/6*" (the asterisk marks hard mode). The thousands separator
+# varies with the sharer's locale.
+_RESULT = r"Wordle\s+(\d{1,3}(?:[,.\u00a0\u202f ]?\d{3})*)\s+([1-6Xx])/6"
+_SHARE_LINE = re.compile(rf"{_RESULT}\*?")
+# The same thing inside other text ("Finally! Wordle 2,020 4/6", or a quoted
+# result). Whose result it is cannot be known, so it is reported, never scored.
+_SHARE_IN_TEXT = re.compile(rf"{_RESULT}(?![\d/])")
 
-_CLOCK = r"\d{1,2}:\d{2}"
-_MERIDIEM = r"\s*[AaPp]\.?[Mm]\.?"
-# A time that can only be a message timestamp: "8:01 AM", "[8:01 AM]", "[13:30]".
-_MARKED_TIME = rf"(?:\[{_CLOCK}(?:{_MERIDIEM})?\]|{_CLOCK}{_MERIDIEM})"
-# A time that might be a timestamp or might be message text: "13:30", "0:45".
-_ANY_TIME = rf"(?:{_MARKED_TIME}|{_CLOCK})"
-# Words chat applications put before the time on older messages.
-_DAY_WORDS = (
-    r"(?:(?:today|yesterday|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|"
-    r"oct|nov|dec)[a-z]*\.?(?:\s+\d{1,2}(?:st|nd|rd|th)?)?,?(?:\s+at)?\s+)"
+# Any clock time. A line holding one may be a message header.
+_CLOCK = re.compile(r"\d{1,2}:\d{2}")
+_TIME = r"\[?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp]\.?[Mm]\.?)?\]?"
+# The words chat applications put before the time on older messages, spelled
+# out in full: a looser pattern would read names such as Marcus or Sunny as dates.
+_WHEN_WORDS = (
+    r"today|yesterday|at|on"
+    r"|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?"
+    r"|sat(?:urday)?|sun(?:day)?"
+    r"|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+    r"|\d{1,4}(?:st|nd|rd|th)?|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?"
 )
-_TIME_LINE = re.compile(rf"^{_DAY_WORDS}?(?P<time>{_ANY_TIME})$", re.IGNORECASE)
-_MARKED_TIME_LINE = re.compile(rf"^{_DAY_WORDS}?{_MARKED_TIME}$", re.IGNORECASE)
-# What a display name can look like, as opposed to a sentence or an emoji grid.
-_PLAUSIBLE_NAME = re.compile(r"^[^\W\d_][\w.'-]*(?: [\w.'-]+){0,3}$")
-# "Name  8:01 AM": a name, then a gap, then a time, all on one line.
-_NAME_THEN_TIME = re.compile(
-    rf"^(?P<name>.+?)(?P<gap>\s+){_DAY_WORDS}?(?P<time>{_ANY_TIME})$", re.IGNORECASE
-)
+# A timestamp and nothing else: "8:01 AM", "[13:30]", "Yesterday at 8:01 AM",
+# "Dec 30th, 2026 at 8:01 AM".
+_TIMESTAMP = re.compile(rf"(?:(?:{_WHEN_WORDS})[.,]?\s+){{0,6}}{_TIME}", re.IGNORECASE)
+# A row of a result grid, as emoji or as the ":large_green_square:" names
+# some applications copy instead.
+_GRID_ROW = re.compile(r"(?:[\u2b1b\u2b1c\U0001f7e5-\U0001f7eb\ufe0f\s]|:[a-z_]+_square:)+")
 
 
 @dataclass(frozen=True)
@@ -98,9 +101,18 @@ class Waiting:
 
 
 @dataclass(frozen=True)
+class Stopped:
+    """A day that must be entered by hand; neither it nor any later day is planned."""
+
+    date: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class Plan:
     days: tuple[DayPlan, ...]
     waiting: Waiting | None
+    stopped: Stopped | None
     # Dates in the text that are already recorded, and so were left alone.
     already_recorded: tuple[str, ...]
     # Unrecorded dates in the text that are earlier than the latest recorded
@@ -111,10 +123,6 @@ class Plan:
     # Dates with no result in the text that fall between the latest recorded
     # hole and a planned day. Recording the plan makes them impossible to add.
     skipped: tuple[str, ...]
-    # Results with no known author that recording the plan could wrong: the
-    # author may be a player about to be scored as failed, or the result may
-    # be for a day the plan closes. The plan must not be recorded while any exist.
-    blocking: tuple[Unattributed, ...]
 
 
 def puzzle_number(day: str) -> int:
@@ -140,76 +148,80 @@ def parse_chat_text(text: str, names: Mapping[str, str]) -> ParsedText:
     header (the author's name and a time, on one line or two) followed by the
     message; a result belongs to the author of the most recent header.
 
-    An author is recognised from a player's display name alone on a line, or
-    from a name followed by a time. A header naming anyone else makes the
-    author unknown until the next recognised one. One layout cannot be told
-    apart from message text and is not treated as a header: an unknown name
-    followed by a bare 24-hour time ("Visitor" then "13:30"), because game
-    results such as "Mini" then "0:45" look the same. A time on its own line
-    below a grid or a sentence is read as a follow-up message from the same
-    author, which is how grouped messages are copied.
+    Only a header that is certainly a player's sets the author: their display
+    name followed by a timestamp. Any other line holding a clock time might be
+    the header of someone else's message, so it makes the author unknown until
+    the next certain header. That refuses some results a person could place
+    ("see you at 8:30" in a player's own message), which is the intended
+    trade: an unplaced result is reported, a misplaced one is a wrong score.
+
+    Text with no clock times at all has no headers to go by. There a result
+    counts only when a player's name is the line directly above it.
     """
     lookup = {name.casefold(): player for name, player in names.items()}
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    timestamped = any(_CLOCK.search(line) for line in lines)
     author: str | None = None
-    previous = ""
     found: dict[Share, None] = {}
     unattributed: list[Unattributed] = []
 
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        is_header, who = _header_author(line, previous, lookup)
-        previous = line
-        if is_header:
-            author = who
-            continue
-        match = _SHARE.match(line)
-        if match is None:
-            continue
-        puzzle = int(re.sub(r"\D", "", match.group(1)))
-        if puzzle > _MAX_PUZZLE:
-            continue
-        if author is None:
-            unattributed.append(Unattributed(line, puzzle_date(puzzle)))
-            continue
-        result = match.group(2)
-        attempts = FAILED_ATTEMPTS if result in "Xx" else int(result)
-        found[Share(author, puzzle, attempts)] = None
+    position = 0
+    while position < len(lines):
+        line = lines[position]
+        above = lines[position - 1] if position else ""
+        below = lines[position + 1] if position + 1 < len(lines) else ""
+        position += 1
+        named = lookup.get(line.casefold())
+        inline = _inline_header_author(line, lookup)
+        if inline is not None:
+            author = inline
+        elif named is not None and _TIMESTAMP.fullmatch(below):
+            author = named
+            position += 1  # the timestamp is the second line of the header
+        elif named is not None:
+            # A name with no time: in timestamped text it may be one player
+            # mentioning another, so whose message follows is unknown.
+            author = None if timestamped else named
+        elif _CLOCK.search(line):
+            # Directly below a grid row, a bare timestamp can only be the same
+            # author's next message; a new author would put a name in between.
+            follow_up = _TIMESTAMP.fullmatch(line) and _GRID_ROW.fullmatch(above)
+            if not follow_up:
+                author = None
+        else:
+            _collect_result(line, author, found, unattributed)
+            if not timestamped:
+                author = None
 
     return ParsedText(tuple(found), tuple(unattributed))
 
 
-def _header_author(line: str, previous: str, lookup: Mapping[str, str]) -> tuple[bool, str | None]:
-    """Whether ``line`` is (part of) a message header, and which player wrote the message.
+def _inline_header_author(line: str, lookup: Mapping[str, str]) -> str | None:
+    """The player whose one-line header ("Name  8:01 AM") this is, if it is one."""
+    folded = line.casefold()
+    for name in sorted(lookup, key=len, reverse=True):
+        rest = folded[len(name) :]
+        if folded.startswith(name) and rest[:1].isspace() and _TIMESTAMP.fullmatch(rest.strip()):
+            return lookup[name]
+    return None
 
-    The player is None when the header names someone outside the league.
-    """
-    key = line.casefold()
-    if key in lookup:
-        return True, lookup[key]
 
-    if _TIME_LINE.match(line):
-        # A time on its own line: the line above it may be the author's name.
-        above = lookup.get(previous.casefold())
-        if above is not None:
-            return True, above
-        # Above something that could be a stranger's name, an unmistakable
-        # timestamp starts their message. Above anything else (a grid, a
-        # sentence) it is a follow-up from the same author, or not a header.
-        return bool(_MARKED_TIME_LINE.match(line) and _PLAUSIBLE_NAME.match(previous)), None
-
-    match = _NAME_THEN_TIME.match(line)
+def _collect_result(
+    line: str, author: str | None, found: dict[Share, None], unattributed: list[Unattributed]
+) -> None:
+    """Add the result on ``line``, if there is one, to whichever list it belongs in."""
+    share = _SHARE_LINE.fullmatch(line)
+    match = share or _SHARE_IN_TEXT.search(line)
     if match is None:
-        return False, None
-    named = lookup.get(match.group("name").strip().casefold())
-    if named is not None:
-        return True, named
-    # An unknown name counts only when the layout rules out ordinary text:
-    # a wide gap before the time, or a bracketed time ("back at 13:30" and
-    # "see you at 8:30 PM" are messages, not headers).
-    wide_gap = len(match.group("gap")) > 1 or "\t" in match.group("gap")
-    return (wide_gap or match.group("time").startswith("[")), None
+        return
+    puzzle = int(re.sub(r"\D", "", match.group(1)))
+    if puzzle > _MAX_PUZZLE:
+        return
+    if share is None or author is None:
+        unattributed.append(Unattributed(line, puzzle_date(puzzle)))
+        return
+    attempts = FAILED_ATTEMPTS if match.group(2) in "Xx" else int(match.group(2))
+    found[Share(author, puzzle, attempts)] = None
 
 
 def plan_days(
@@ -221,36 +233,47 @@ def plan_days(
     grace_hours: float,
     unattributed: Sequence[Unattributed] = (),
 ) -> Plan:
-    """Decide which days in ``shares`` can be recorded now, oldest first.
+    """Decide which days can be recorded now, oldest first.
 
     A day is ready when every player has posted, or when its cutoff has
     passed, in which case the players who did not post are scored as failed.
-    Holes are recorded in date order, so planning stops at the first day that
-    is still waiting.
+    Holes are recorded in date order, so planning ends at the first day that
+    is still waiting, or that cannot be scored safely (``Plan.stopped``).
+    The days before it are still planned.
 
-    A day nobody posted for does not appear in ``shares``. It is not a hole,
+    A day nobody posted for does not appear in the text. It is not a hole,
     but it is listed in ``skipped``, because the text may simply not have
     included it and recording a later day closes it for good.
     """
     by_day: dict[str, dict[str, set[int]]] = {}
     for share in shares:
         by_day.setdefault(share.date, {}).setdefault(share.player, set()).add(share.attempts)
+    unknown = {result.date for result in unattributed}
 
     latest = max(recorded_dates, default=None)
     today = now.date().isoformat()
     already = sorted(day for day in by_day if day in recorded_dates)
     too_late = sorted(day for day in by_day if latest and day < latest and day not in already)
     future = sorted(day for day in by_day if day > today)
+    open_days = sorted(
+        day
+        for day in set(by_day) | unknown
+        if day not in recorded_dates and (latest is None or day > latest) and day <= today
+    )
 
     days: list[DayPlan] = []
     waiting: Waiting | None = None
-    for day in sorted(set(by_day) - set(already) - set(too_late) - set(future)):
-        posted = by_day[day]
-        _refuse_conflicts(day, posted)
+    stopped: Stopped | None = None
+    for day in open_days:
+        posted = by_day.get(day, {})
         absent = tuple(player for player in players if player not in posted)
         cutoff = cutoff_for(day, grace_hours)
         if absent and now < cutoff:
             waiting = Waiting(day, absent, cutoff)
+            break
+        reason = _unsafe_to_score(posted, absent, has_unknown=day in unknown)
+        if reason is not None:
+            stopped = Stopped(day, reason)
             break
         attempts = {
             player: next(iter(posted[player])) if player in posted else FAILED_ATTEMPTS
@@ -261,42 +284,30 @@ def plan_days(
     return Plan(
         tuple(days),
         waiting,
+        stopped,
         tuple(already),
         tuple(too_late),
         tuple(future),
         _skipped_dates(latest, [day.date for day in days]),
-        _blocking(unattributed, days, latest),
     )
 
 
-def _blocking(
-    unattributed: Sequence[Unattributed], days: Sequence[DayPlan], latest: str | None
-) -> tuple[Unattributed, ...]:
-    """The unattributed results that recording ``days`` could turn into a wrong score.
-
-    Harmless ones are left out: a result for a day where every player posted
-    (a visitor's), for a day already settled, or for a day after the plan.
-    """
-    if not days:
-        return ()
-    complete = {day.date for day in days if not day.absent}
-    last = days[-1].date
-    return tuple(
-        result
-        for result in unattributed
-        if result.date <= last
-        and (latest is None or result.date > latest)
-        and result.date not in complete
-    )
-
-
-def _refuse_conflicts(day: str, posted: Mapping[str, set[int]]) -> None:
+def _unsafe_to_score(
+    posted: Mapping[str, set[int]], absent: Sequence[str], *, has_unknown: bool
+) -> str | None:
+    """Why a day that is otherwise ready must not be scored, or None when it is safe."""
     for player, results in posted.items():
         if len(results) > 1:
-            raise ValueError(
-                f"{player} has two different results for Wordle {puzzle_number(day):,} "
-                f"({day}). Enter that day by hand."
-            )
+            return f"{player} has two different results."
+    if has_unknown and absent:
+        # The result may be theirs. With every player accounted for, a result
+        # of unknown author is a visitor's and changes nothing.
+        return f"a result has no known author, and it may belong to {_any_of(absent)}."
+    return None
+
+
+def _any_of(names: Sequence[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
 def _skipped_dates(latest: str | None, planned: Sequence[str]) -> tuple[str, ...]:

@@ -50,8 +50,6 @@ class ParseChatTextTests(unittest.TestCase):
     def test_lines_that_are_not_results_are_ignored(self):
         text = (
             "Bo\nWordle 2,020 7/6\nWordle 2,020 0/6\nWordle was hard\nConnections\nPuzzle #1298\n"
-            # A result quoted inside a sentence is talk about a result, not a share.
-            "did you see: Wordle 2,020 2/6 from Aj\n"
             # Not a puzzle number anyone will live to play.
             "Wordle 999,999 3/6\nWordle 123456 3/6\n"
         )
@@ -84,19 +82,74 @@ class ParseChatTextTests(unittest.TestCase):
                 self.assertEqual(len(parsed.unattributed), 1)
                 self.assertEqual(parsed.unattributed[0].date, DAY)
 
-    def test_times_inside_a_message_do_not_change_its_author(self):
-        for message in (
-            "Mini\n0:45",  # another game's result
-            "back at 13:30",
-            "see you at 8:30 PM",
-            "🟩🟩🟩🟩🟩\n8:02 AM",  # a follow-up message from the same author
-            "🟩🟩🟩🟩🟩\n8:02",
-        ):
-            with self.subTest(message=message):
-                text = f"Bo\n  8:00 AM\n{message}\nWordle 2,020 5/6\n"
+    def test_a_timestamp_below_a_grid_is_the_same_authors_next_message(self):
+        for stamp in ("8:02 AM", "8:02", "Today at 8:02 AM"):
+            with self.subTest(stamp=stamp):
+                text = f"Bo\n  8:00 AM\nhi\n🟩🟩🟩⬛🟨\n{stamp}\nWordle 2,020 5/6\n"
                 parsed = shares.parse_chat_text(text, NAMES)
                 self.assertEqual(results(parsed), {("Bo", 2020): 5})
                 self.assertEqual(parsed.unattributed, ())
+
+    def test_any_other_line_with_a_time_might_be_a_header_so_the_author_is_unknown(self):
+        # Each could be someone else's header in a layout not seen before.
+        # Refusing Bo's own "see you at 8:30 PM" is the price of never guessing.
+        for line in (
+            "Mini\n0:45",
+            "back at 13:30",
+            "see you at 8:30 PM",
+            "Visitor 8:30 AM",
+            "Visitor — 8:30 AM",
+            "Visitor\n13:30",
+            "Visitor\nYesterday at 13:30",
+            "Visitor\nDec 30th, 2026 at 8:30 AM",
+            "Visitor\n30/12/2026 8:30 AM",
+            "Pat (she/her)\n  8:30 AM",
+            "Smith, Jane\n  8:30 AM",
+            "Sam 🎉\n  8:30 AM",
+            "[8:30 AM] Visitor",
+        ):
+            with self.subTest(line=line):
+                text = f"Bo  8:00 AM\nmorning!\n{line}\nWordle 2,020 5/6\n"
+                parsed = shares.parse_chat_text(text, NAMES)
+                self.assertEqual(parsed.shares, ())
+                self.assertEqual(parsed.unattributed, (Unattributed("Wordle 2,020 5/6", DAY),))
+
+    def test_names_that_start_like_a_day_or_month_are_names(self):
+        for name in ("Marcus", "Jan", "May", "Sunny", "April", "Mon"):
+            with self.subTest(name=name):
+                text = f"Bo  8:00 AM\nmorning!\n{name}  8:30 AM\nWordle 2,020 2/6\n"
+                visitor = shares.parse_chat_text(text, NAMES)
+                self.assertEqual(visitor.shares, ())
+                self.assertEqual(len(visitor.unattributed), 1)
+                player = shares.parse_chat_text(text, {**NAMES, name: name})
+                self.assertEqual(results(player), {(name, 2020): 2})
+
+    def test_one_player_naming_another_does_not_hand_them_the_result(self):
+        parsed = shares.parse_chat_text("Bo  9:10 PM\nDmitri\nWordle 2,020 X/6\n", NAMES)
+        self.assertEqual(parsed.shares, ())
+        self.assertEqual(len(parsed.unattributed), 1)
+
+    def test_a_result_with_other_words_on_its_line_is_reported_not_scored(self):
+        for line in (
+            "Wordle 2,020 2/6 from Aj, unbelievable",
+            "Finally! Wordle 2,020 2/6",
+            "did you see: Wordle 2,020 2/6 🎉",
+        ):
+            with self.subTest(line=line):
+                parsed = shares.parse_chat_text(f"Bo  9:10 PM\n{line}\n", NAMES)
+                self.assertEqual(parsed.shares, ())
+                self.assertEqual(parsed.unattributed, (Unattributed(line, DAY),))
+
+    def test_without_any_times_a_result_needs_the_name_directly_above_it(self):
+        text = (
+            "Bo\nWordle 2,020 5/6\n⬛🟩\nVisitor\nWordle 2,020 2/6\nCara\nhello\nWordle 2,020 3/6\n"
+        )
+        parsed = shares.parse_chat_text(text, NAMES)
+        self.assertEqual(results(parsed), {("Bo", 2020): 5})
+        self.assertEqual(
+            [result.line for result in parsed.unattributed],
+            ["Wordle 2,020 2/6", "Wordle 2,020 3/6"],
+        )
 
     def test_a_word_above_a_timestamp_might_be_a_stranger_so_is_not_guessed(self):
         # "hello" then "8:02 AM" is either Bo's follow-up or a message from
@@ -213,34 +266,49 @@ class PlanDaysTests(unittest.TestCase):
         plan = self.plan(self.day(2018, **everyone), "2027-01-02T09:00", recorded=["2026-12-27"])
         self.assertEqual(plan.skipped, ())
 
-    def test_conflicting_results_are_refused_only_for_a_day_about_to_be_recorded(self):
-        conflict = [Share("Bo", 2020, 5), Share("Bo", 2020, 3)]
-        with self.assertRaisesRegex(ValueError, r"Bo has two different results.*2026-12-30"):
-            self.plan(conflict, "2026-12-31T13:00")
-        # Already recorded: nothing will be written, so nothing to refuse.
-        plan = self.plan(conflict, "2026-12-31T13:00", recorded=[DAY])
-        self.assertEqual((plan.days, plan.already_recorded), ((), (DAY,)))
-
-    def test_unattributed_results_block_only_where_they_could_cause_a_wrong_score(self):
+    def test_a_conflict_stops_the_plan_at_that_day_keeping_the_days_before(self):
         everyone = {"Dmitri": 4, "Cara": 4, "Aj": 3, "Bo": 2}
-        unknown = [
-            Unattributed("Wordle 2,017 1/6", "2026-12-27"),  # already recorded
-            Unattributed("Wordle 2,018 1/6", "2026-12-28"),  # everyone posted: a visitor
-            Unattributed("Wordle 2,019 1/6", "2026-12-29"),  # a day the plan would close
-            Unattributed("Wordle 2,020 1/6", DAY),  # Bo is about to be scored X
-            Unattributed("Wordle 2,021 1/6", "2026-12-31"),  # after the plan: still open
-        ]
-        found = self.day(2018, **everyone) + self.day(2020, Dmitri=4, Cara=4, Aj=3)
-        plan = self.plan(found, "2027-01-02T09:00", recorded=["2026-12-27"], unattributed=unknown)
-        self.assertEqual([day.date for day in plan.days], ["2026-12-28", DAY])
-        self.assertEqual([result.date for result in plan.blocking], ["2026-12-29", DAY])
-        # Nothing planned, nothing at risk.
-        plan = self.plan([], "2027-01-02T09:00", unattributed=unknown)
-        self.assertEqual(plan.blocking, ())
+        conflict = [Share("Bo", 2020, 5), Share("Bo", 2020, 3)]
+        found = self.day(2019, **everyone) + conflict + self.day(2021, **everyone)
+        plan = self.plan(found, "2027-01-02T09:00")
+        self.assertEqual([day.date for day in plan.days], ["2026-12-29"])
+        self.assertEqual(plan.stopped, shares.Stopped(DAY, "Bo has two different results."))
+        self.assertEqual(plan.skipped, ())
+        # Already recorded: nothing will be written, so nothing to stop for.
+        plan = self.plan(conflict, "2026-12-31T13:00", recorded=[DAY])
+        self.assertEqual((plan.days, plan.stopped, plan.already_recorded), ((), None, (DAY,)))
+        # Still waiting for the others: the conflict is not yet anyone's problem.
+        plan = self.plan(conflict, "2026-12-31T09:00")
+        self.assertEqual((plan.stopped, plan.waiting.date), (None, DAY))
 
-    def test_no_results_is_an_empty_plan(self):
-        plan = self.plan([], "2026-12-31T09:00")
-        self.assertEqual((plan.days, plan.waiting), ((), None))
+    def test_an_unattributed_result_stops_the_plan_only_where_it_could_be_a_players(self):
+        everyone = {"Dmitri": 4, "Cara": 4, "Aj": 3, "Bo": 2}
+        recorded = Unattributed("Wordle 2,017 1/6", "2026-12-27")
+        visitor = Unattributed("Wordle 2,018 1/6", "2026-12-28")  # everyone posted that day
+        nobody = Unattributed("Wordle 2,019 1/6", "2026-12-29")  # the only result for its day
+        found = self.day(2018, **everyone) + self.day(2020, Dmitri=4, Cara=4, Aj=3)
+
+        plan = self.plan(
+            found, "2027-01-02T09:00", recorded=["2026-12-27"], unattributed=[recorded, visitor]
+        )
+        self.assertEqual([day.date for day in plan.days], ["2026-12-28", DAY])
+        self.assertIsNone(plan.stopped)
+
+        plan = self.plan(found, "2027-01-02T09:00", unattributed=[visitor, nobody])
+        self.assertEqual([day.date for day in plan.days], ["2026-12-28"])
+        self.assertEqual(plan.stopped.date, "2026-12-29")
+        self.assertIn("may belong to Dmitri, Cara, Aj or Bo", plan.stopped.reason)
+
+        maybe_bo = Unattributed("Wordle 2,020 1/6", DAY)
+        plan = self.plan(found, "2027-01-02T09:00", unattributed=[maybe_bo])
+        self.assertEqual([day.date for day in plan.days], ["2026-12-28"])
+        self.assertEqual(
+            plan.stopped,
+            shares.Stopped(DAY, "a result has no known author, and it may belong to Bo."),
+        )
+        # Before the cutoff the day simply waits.
+        plan = self.plan(found, "2026-12-31T09:00", unattributed=[maybe_bo])
+        self.assertEqual((plan.stopped, plan.waiting.date), (None, DAY))
 
 
 if __name__ == "__main__":

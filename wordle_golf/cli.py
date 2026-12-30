@@ -24,8 +24,9 @@ from wordle_golf.scoring import (
 )
 from wordle_golf.store import Hole
 
-# --paste with no FILE reads the clipboard.
-CLIPBOARD = ""
+# --paste with no FILE reads the clipboard. No path can contain a NUL, so an
+# empty FILE (an unset shell variable) is an error and never read as this.
+CLIPBOARD = "\0clipboard"
 
 _MEDAL_EMOJI = {1: "🥇", 2: "🥈", 3: "🥉"}
 
@@ -230,6 +231,11 @@ def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) 
         lines.append(f"Dated after today, left alone: {', '.join(plan.not_yet_due)}.")
     for result in parsed.unattributed:
         lines.append(f"Could not tell who posted: {result.line} ({result.date})")
+    if plan.stopped is not None:
+        lines.append(
+            f"STOPPED at {plan.stopped.date}: {plan.stopped.reason} Enter that day by hand "
+            "(after any days listed above are recorded); later days wait until then."
+        )
     if plan.skipped:
         lines.append(
             f"NOTE: no results here for {', '.join(plan.skipped)}. "
@@ -238,8 +244,14 @@ def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) 
     return lines
 
 
-def record_from_chat(league: League, source: str, *, assume_yes: bool) -> list[Hole]:
-    """Show what the copied chat text contains, confirm, then record each ready day."""
+def record_from_chat(
+    league: League, source: str, *, assume_yes: bool, planned: list[str] | None = None
+) -> list[Hole]:
+    """Show what the copied chat text contains, confirm, then record each ready day.
+
+    ``planned``, when given, receives the dates about to be recorded once the
+    plan is confirmed, so a caller can say which were not reached after a failure.
+    """
     parsed, plan = rounds.plan_from_chat(league, read_chat_text(source))
     if not parsed.shares and not parsed.unattributed:
         raise ValueError("No Wordle results were found in the text.")
@@ -253,28 +265,31 @@ def record_from_chat(league: League, source: str, *, assume_yes: bool) -> list[H
         print("Nothing was recorded.")
         return []
 
+    if planned is not None:
+        planned.extend(day.date for day in plan.days)
     recorded: list[Hole] = []
-    for day in plan.days:
+    for position, day in enumerate(plan.days):
         try:
             recorded.append(record_and_report(league, day.date, dict(day.attempts)))
         except USER_ERRORS:
             if recorded:
                 done = ", ".join(hole.date for hole in recorded)
                 print(f"Recorded before this failure: {done}.", file=sys.stderr)
+            later = ", ".join(later.date for later in plan.days[position + 1 :])
+            if later:
+                print(f"Not reached, so NOT recorded: {later}.", file=sys.stderr)
             raise
     return recorded
 
 
 def refuse_unsafe_plan(plan: shares.Plan, *, assume_yes: bool) -> None:
     """Stop before anything is recorded when the plan could record a wrong score."""
-    if plan.blocking:
-        # The result may belong to a player about to be given an X, or to a
-        # day that recording the plan would close.
-        dates = ", ".join(sorted({result.date for result in plan.blocking}))
+    if plan.stopped is not None and not plan.days:
+        # With earlier days to record the stop is part of the preview; alone, it is a failure.
         raise ValueError(
-            f"Nothing was recorded: a result for {dates} has no known author. Copy whole "
-            "messages, including each name and time. If the name shown in the chat differs "
-            "from the player's name, add it under 'chat_names' in league.json. "
+            f"Nothing was recorded: {plan.stopped.date} cannot be scored from this text. "
+            "Copy whole messages, including each name and time. If the name shown in the "
+            "chat differs from the player's name, add it under 'chat_names' in league.json. "
             "Or enter that day by hand."
         )
     if plan.skipped and assume_yes:

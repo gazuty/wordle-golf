@@ -11,7 +11,8 @@ from wordle_golf.scoring import today_string
 
 DAY = "2026-12-30"  # Wordle 2,020
 NEXT_DAY = (
-    "Bo\nWordle 2,021 2/6\nCara\nWordle 2,021 3/6\nAj\nWordle 2,021 4/6\nDmitri\nWordle 2,021 5/6\n"
+    "Bo  7:00 AM\nWordle 2,021 2/6\nCara  7:01 AM\nWordle 2,021 3/6\n"
+    "Aj  7:02 AM\nWordle 2,021 4/6\nDmitri  7:03 AM\nWordle 2,021 5/6\n"
 )
 
 
@@ -130,7 +131,8 @@ class CliPasteTests(PasteTestCase):
         status, out, err = self.paste(text=text, answers=["y"])
         self.assertEqual(status, 1)
         self.assertIn("Could not tell who posted: Wordle 2,020 2/6 (2026-12-30)", out)
-        self.assertIn("a result for 2026-12-30 has no known author", err)
+        self.assertIn("STOPPED at 2026-12-30: a result has no known author", out)
+        self.assertIn("Nothing was recorded: 2026-12-30 cannot be scored from this text", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
 
     def test_a_gap_is_pointed_out_and_needs_a_person_to_confirm(self):
@@ -179,10 +181,20 @@ class CliPasteTests(PasteTestCase):
         self.assertIn("No such file", err)
 
     def test_conflicting_results_are_an_error(self):
-        status, _, err = self.paste("--yes", text=CHAT_INLINE + "Bo\nWordle 2,020 3/6\n")
+        status, out, err = self.paste("--yes", text=CHAT_INLINE + "Bo  9:30 PM\nWordle 2,020 3/6\n")
         self.assertEqual(status, 1)
-        self.assertIn("two different results", err)
+        self.assertIn("STOPPED at 2026-12-30: Bo has two different results.", out)
+        self.assertIn("Nothing was recorded", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
+
+    def test_a_problem_day_does_not_hold_back_the_days_before_it(self):
+        # "Enter that day by hand" alone would close the earlier day for good.
+        self.at("2027-01-01T09:00")
+        text = CHAT_INLINE + NEXT_DAY + "Bo  9:30 PM\nWordle 2,021 6/6\n"
+        status, out, _ = self.paste(text=text, answers=["y"])
+        self.assertEqual(status, 0)
+        self.assertIn("STOPPED at 2026-12-31: Bo has two different results.", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
 
     def test_without_a_file_the_clipboard_is_read(self):
         self.read_clipboard.side_effect = None
@@ -190,6 +202,13 @@ class CliPasteTests(PasteTestCase):
         status, _, _ = self.run_main(cli.main, "--paste", "--yes")
         self.assertEqual(status, 0)
         self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+    def test_an_empty_file_name_is_an_error_and_never_the_clipboard(self):
+        # --paste "$FILE" with the variable unset.
+        status, _, err = self.run_main(cli.main, "--paste", "", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("Error:", err)
+        self.read_clipboard.assert_not_called()
 
     def test_dash_reads_standard_input(self):
         with mock.patch.object(cli.sys, "stdin", mock.Mock(read=lambda: CHAT_INLINE)):
@@ -222,7 +241,16 @@ class CliPasteTests(PasteTestCase):
             status, _, err = self.paste("--yes", text=NEXT_DAY + CHAT_INLINE)
         self.assertEqual(status, 1)
         self.assertIn("Recorded before this failure: 2026-12-30.", err)
+        self.assertNotIn("Not reached", err)
         self.assertIn("Error: disk full", err)
+
+    def test_a_failure_on_the_first_day_names_the_days_not_reached(self):
+        self.at("2027-01-01T09:00")
+        with mock.patch.object(rounds.render, "render_daily_png", side_effect=OSError("disk full")):
+            status, _, err = self.paste("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 1)
+        self.assertIn("Not reached, so NOT recorded: 2026-12-31.", err)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
 
     def test_option_combinations(self):
         for argv, message in (
@@ -323,7 +351,7 @@ class DailyPasteTests(PasteTestCase):
         self.assertEqual(status, 1)
         self.assertIn("Done: scores recorded for 2026-12-30.", err)
         self.assertIn(
-            "NOT done: the remaining days recorded, committed, imported into Apple Photos.", err
+            "NOT done: scores recorded for 2026-12-31, committed, imported into Apple Photos.", err
         )
         self.assertEqual(self.log(), ["init"])
         photos.assert_not_called()
@@ -336,7 +364,9 @@ class DailyPasteTests(PasteTestCase):
             status, _, err = self.daily("--yes", "--skip-photos", text=NEXT_DAY + CHAT_INLINE)
         self.assertEqual(status, 1)
         self.assertIn("Done: scores recorded for 2026-12-30.", err)
-        self.assertIn("NOT done: scorecard files written, committed.", err)
+        self.assertIn(
+            "NOT done: scorecard files written, scores recorded for 2026-12-31, committed.", err
+        )
         self.assertEqual(rounds.recorded_dates(self.league), [DAY])
         self.assertIn("no scorecard image for 2026-12-30 to copy", err)
         self.copy_png.assert_not_called()
