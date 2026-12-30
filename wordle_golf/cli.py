@@ -6,14 +6,16 @@ import argparse
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
-from wordle_golf import rounds
+from wordle_golf import clipboard, rounds, shares
 from wordle_golf.commentary import join_names
 from wordle_golf.league import League, load_league
 from wordle_golf.photos import PhotosImportError, import_to_photos
 from wordle_golf.render import daily_text_card
 from wordle_golf.scoring import (
     HOLES_PER_ROUND,
+    attempts_label,
     format_relative_score,
     parse_attempts,
     parse_date,
@@ -22,12 +24,22 @@ from wordle_golf.scoring import (
 )
 from wordle_golf.store import Hole
 
+# --paste with no FILE reads the clipboard.
+CLIPBOARD = ""
+
 _MEDAL_EMOJI = {1: "🥇", 2: "🥈", 3: "🥉"}
 
 # Errors that mean "the request could not be carried out", reported as one
 # line instead of a traceback. OSError and sqlite3.Error cover an unwritable
 # disk and a locked, corrupt or read-only database.
-USER_ERRORS = (ValueError, OSError, sqlite3.Error, rounds.ArtifactError, PhotosImportError)
+USER_ERRORS = (
+    ValueError,
+    OSError,
+    sqlite3.Error,
+    rounds.ArtifactError,
+    PhotosImportError,
+    clipboard.ClipboardError,
+)
 
 
 def argparse_type(parser: Callable[[str], object]) -> Callable[[str], object]:
@@ -98,6 +110,17 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         metavar="ROUND_START",
         help="Write per-player cards and a leaderboard image for a round "
         "(default: the most recent round)",
+    )
+    actions.add_argument(
+        "--paste",
+        nargs="?",
+        const=CLIPBOARD,
+        metavar="FILE",
+        help="Record the Wordle results found in chat messages copied to the clipboard "
+        "(or in FILE; '-' reads standard input)",
+    )
+    parser.add_argument(
+        "--yes", action="store_true", help="With --paste: record without asking for confirmation"
     )
     parser.add_argument(
         "--photos",
@@ -171,22 +194,120 @@ def prompt_for_scores(
     return date_value, attempts
 
 
-def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: League) -> None:
-    attempts = attempts_from_args(args, league.players)
-    given = {player: value for player, value in attempts.items() if value is not None}
+def read_chat_text(source: str) -> str:
+    """The copied chat messages: from the clipboard, standard input ('-') or a file."""
+    if source == CLIPBOARD:
+        return clipboard.read_text()
+    if source == "-":
+        return sys.stdin.read()
+    return Path(source).read_text(encoding="utf-8")
+
+
+def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) -> list[str]:
+    """What would be recorded, and what would not and why, one line each."""
+    lines = []
+    for day in plan.days:
+        results = "   ".join(
+            f"{player} {attempts_label(day.attempts[player])}"
+            + (" (no post)" if player in day.absent else "")
+            for player in league.players
+        )
+        lines.append(f"  {day.date}  Wordle {shares.puzzle_number(day.date):,}   {results}")
+    if plan.waiting is not None:
+        waiting = plan.waiting
+        lines.append(
+            f"Waiting: {waiting.date} has no post yet from {join_names(waiting.missing)}. "
+            f"After {waiting.cutoff:%Y-%m-%d %H:%M} a missing player scores X."
+        )
+    if plan.already_recorded:
+        lines.append(f"Already recorded, left alone: {', '.join(plan.already_recorded)}.")
+    if plan.not_yet_due:
+        lines.append(f"Dated after today, left alone: {', '.join(plan.not_yet_due)}.")
+    for line in parsed.unattributed:
+        lines.append(f"Could not tell who posted: {line}")
+    return lines
+
+
+def record_from_chat(league: League, source: str, *, assume_yes: bool) -> list[Hole]:
+    """Show what the copied chat text contains, confirm, then record each ready day."""
+    parsed, plan = rounds.plan_from_chat(league, read_chat_text(source))
+    if not parsed.shares and not parsed.unattributed:
+        raise ValueError("No Wordle results were found in the text.")
+    print("Wordle results found:" if plan.days else "Nothing to record yet.")
+    print("\n".join(describe_plan(league, parsed, plan)))
+
+    if parsed.unattributed and any(day.absent for day in plan.days):
+        # The unattributed result may belong to the very player about to be given an X.
+        raise ValueError(
+            "A player would be scored X while a result above has no known author. "
+            "Add their chat name under 'chat_names' in league.json, or enter the day by hand."
+        )
+    if not plan.days:
+        return []
+    if not assume_yes and not confirmed("Record these? [y/N] "):
+        print("Nothing was recorded.")
+        return []
+
+    recorded: list[Hole] = []
+    for day in plan.days:
+        try:
+            recorded.append(record_and_report(league, day.date, dict(day.attempts)))
+        except USER_ERRORS:
+            if recorded:
+                done = ", ".join(hole.date for hole in recorded)
+                print(f"Recorded before this failure: {done}.", file=sys.stderr)
+            raise
+    return recorded
+
+
+def confirmed(question: str) -> bool:
+    """Ask a yes/no question; anything but yes, including no answer at all, is no."""
+    try:
+        return input(question).strip().lower() in {"y", "yes"}
+    except EOFError:
+        return False
+
+
+def copy_scorecard_for_pasting(league: League, date_value: str) -> None:
+    """Put a day's scorecard image on the clipboard; a failure is reported, not fatal."""
+    image = league.paths.scorecard_png(date_value)
+    try:
+        clipboard.copy_png(image)
+    except clipboard.ClipboardError as exc:
+        print(f"Warning: {exc} The scorecard is at {image}.", file=sys.stderr)
+    else:
+        print(f"The scorecard for {date_value} is on the clipboard, ready to paste.")
+
+
+def check_arguments(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, given: dict[str, int]
+) -> None:
+    """Refuse combinations of options that do not make sense together."""
     action_chosen = (
         args.leaderboard
         or args.scorecard is not None
         or args.regenerate is not None
         or args.round_summary is not None
+        or args.paste is not None
     )
-
     if action_chosen and (given or args.date):
         parser.error("--date and score options cannot be combined with another action.")
     if args.photos and args.round_summary is None:
         parser.error("--photos only applies to --round-summary.")
+    if args.yes and args.paste is None:
+        parser.error("--yes only applies to --paste.")
 
-    if args.leaderboard:
+
+def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: League) -> None:
+    attempts = attempts_from_args(args, league.players)
+    given = {player: value for player, value in attempts.items() if value is not None}
+    check_arguments(args, parser, given)
+
+    if args.paste is not None:
+        holes = record_from_chat(league, args.paste, assume_yes=args.yes)
+        if holes:
+            copy_scorecard_for_pasting(league, holes[-1].date)
+    elif args.leaderboard:
         print_leaderboard(league)
     elif args.scorecard is not None:
         print(rounds.read_scorecard(league, args.scorecard), end="")

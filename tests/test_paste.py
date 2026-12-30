@@ -1,0 +1,262 @@
+"""The --paste flow in both command lines: preview, confirmation, recording."""
+
+import subprocess
+import unittest
+from datetime import datetime
+from unittest import mock
+
+from tests.helpers import CHAT_INLINE, CHAT_STACKED, TempRepoTestCase, captured_output
+from wordle_golf import cli, clipboard, daily, rounds
+
+DAY = "2026-12-30"  # Wordle 2,020
+NEXT_DAY = (
+    "Bo\nWordle 2,021 2/6\nCara\nWordle 2,021 3/6\nAj\nWordle 2,021 4/6\nDmitri\nWordle 2,021 5/6\n"
+)
+
+
+class PasteTestCase(TempRepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.chat = self.paths.root / "chat.txt"
+        # No test may touch the real clipboard.
+        patcher = mock.patch.object(cli.clipboard, "copy_png")
+        self.copy_png = patcher.start()
+        self.addCleanup(patcher.stop)
+        reader = mock.patch.object(
+            cli.clipboard, "read_text", side_effect=AssertionError("clipboard read")
+        )
+        self.read_clipboard = reader.start()
+        self.addCleanup(reader.stop)
+
+    def at(self, moment):
+        """Freeze the clock that decides whether a day's cutoff has passed."""
+        clock = mock.patch.object(rounds, "datetime", wraps=datetime)
+        clock.start().now.return_value = datetime.fromisoformat(moment)
+        self.addCleanup(clock.stop)
+
+    def run_main(self, main, *argv, text=CHAT_INLINE, answers=()):
+        self.chat.write_text(text, encoding="utf-8")
+        with (
+            captured_output() as (out, err),
+            mock.patch("builtins.input", side_effect=list(answers) or EOFError()),
+        ):
+            try:
+                status = main(list(argv), league=self.league)
+            except SystemExit as exc:
+                status = exc.code
+        return status, out.getvalue(), err.getvalue()
+
+
+class CliPasteTests(PasteTestCase):
+    def paste(self, *argv, **kwargs):
+        return self.run_main(cli.main, "--paste", str(self.chat), *argv, **kwargs)
+
+    def test_complete_day_is_previewed_confirmed_and_recorded(self):
+        status, out, _ = self.paste(answers=["y"])
+        self.assertEqual(status, 0)
+        self.assertIn("2026-12-30  Wordle 2,020   Dmitri 4   Cara 4   Aj 3   Bo X", out)
+        self.assertNotIn("(no post)", out)
+        self.assertIn("Hole 1/18", out)
+        hole = rounds.regenerate(self.league, DAY)
+        self.assertEqual(hole.attempts, {"Dmitri": 4, "Cara": 4, "Aj": 3, "Bo": 7})
+        self.copy_png.assert_called_once_with(self.paths.scorecard_png(DAY))
+        self.assertIn("on the clipboard, ready to paste", out)
+
+    def test_anything_but_yes_records_nothing(self):
+        for answers in (["n"], [""], []):  # [] is end of input
+            with self.subTest(answers=answers):
+                status, out, _ = self.paste(answers=answers)
+                self.assertEqual(status, 0)
+                self.assertIn("Nothing was recorded.", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 0)
+        self.copy_png.assert_not_called()
+
+    def test_yes_option_skips_the_question(self):
+        status, _, _ = self.paste("--yes")
+        self.assertEqual(status, 0)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+    def test_before_the_cutoff_a_missing_player_holds_the_day(self):
+        self.at("2026-12-31T09:00")
+        status, out, _ = self.paste("--yes", text=CHAT_STACKED)
+        self.assertEqual(status, 0)
+        self.assertIn("Nothing to record yet.", out)
+        self.assertIn("Waiting: 2026-12-30 has no post yet from Bo.", out)
+        self.assertIn("After 2026-12-31 12:00 a missing player scores X.", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 0)
+
+    def test_after_the_cutoff_the_missing_player_is_shown_and_scored_x(self):
+        self.at("2026-12-31T12:00")
+        status, out, _ = self.paste(text=CHAT_STACKED, answers=["yes"])
+        self.assertEqual(status, 0)
+        self.assertIn("Bo X (no post)", out)
+        self.assertEqual(rounds.regenerate(self.league, DAY).attempts["Bo"], 7)
+
+    def test_several_days_are_recorded_in_order_and_recorded_days_are_skipped(self):
+        self.at("2027-01-01T09:00")
+        status, out, _ = self.paste("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 0)
+        self.assertLess(out.index("Hole 1/18"), out.index("Hole 2/18"))
+        self.copy_png.assert_called_once_with(self.paths.scorecard_png("2026-12-31"))
+
+        status, out, _ = self.paste("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 0)
+        self.assertIn("Nothing to record yet.", out)
+        self.assertIn("Already recorded, left alone: 2026-12-30, 2026-12-31.", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 2)
+
+    def test_unknown_author_blocks_a_day_that_would_hand_out_an_x(self):
+        self.at("2027-01-05T09:00")
+        text = "Stranger  8:00 AM\nWordle 2,020 2/6\nCara\nWordle 2,020 4/6\n"
+        status, out, err = self.paste("--yes", text=text)
+        self.assertEqual(status, 1)
+        self.assertIn("Could not tell who posted: Wordle 2,020 2/6", out)
+        self.assertIn("chat_names", err)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 0)
+
+    def test_unknown_author_is_only_a_note_when_every_player_posted(self):
+        text = "Stranger  8:00 AM\nWordle 2,020 2/6\n" + CHAT_INLINE
+        status, out, _ = self.paste("--yes", text=text)
+        self.assertEqual(status, 0)
+        self.assertIn("Could not tell who posted", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+    def test_text_without_results_and_a_missing_file_are_errors(self):
+        status, _, err = self.paste(text="Bo\nConnections\nPuzzle #1298\n")
+        self.assertEqual((status, err), (1, "Error: No Wordle results were found in the text.\n"))
+        status, _, err = self.run_main(cli.main, "--paste", str(self.paths.root / "absent.txt"))
+        self.assertEqual(status, 1)
+        self.assertIn("No such file", err)
+
+    def test_conflicting_results_are_an_error(self):
+        status, _, err = self.paste("--yes", text=CHAT_INLINE + "Bo\nWordle 2,020 3/6\n")
+        self.assertEqual(status, 1)
+        self.assertIn("two different results", err)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 0)
+
+    def test_without_a_file_the_clipboard_is_read(self):
+        self.read_clipboard.side_effect = None
+        self.read_clipboard.return_value = CHAT_INLINE
+        status, _, _ = self.run_main(cli.main, "--paste", "--yes")
+        self.assertEqual(status, 0)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+    def test_dash_reads_standard_input(self):
+        with mock.patch.object(cli.sys, "stdin", mock.Mock(read=lambda: CHAT_INLINE)):
+            status, _, _ = self.run_main(cli.main, "--paste", "-", "--yes")
+        self.assertEqual(status, 0)
+
+    def test_unreadable_clipboard_is_one_line(self):
+        self.read_clipboard.side_effect = clipboard.ClipboardError("Could not read the clipboard")
+        status, _, err = self.run_main(cli.main, "--paste")
+        self.assertEqual((status, err), (1, "Error: Could not read the clipboard\n"))
+
+    def test_failed_image_copy_is_a_warning_and_the_day_stays_recorded(self):
+        self.copy_png.side_effect = clipboard.ClipboardError("Could not copy the image.")
+        status, _, err = self.paste("--yes")
+        self.assertEqual(status, 0)
+        self.assertIn("Warning: Could not copy the image.", err)
+        self.assertIn(str(self.paths.scorecard_png(DAY)), err)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+    def test_a_failure_part_way_names_the_days_already_recorded(self):
+        self.at("2027-01-01T09:00")
+        real = rounds.add_daily_score
+
+        def fail_on_second(league, date_value, attempts, **kwargs):
+            if date_value == "2026-12-31":
+                raise OSError("disk full")
+            return real(league, date_value, attempts, **kwargs)
+
+        with mock.patch.object(rounds, "add_daily_score", fail_on_second):
+            status, _, err = self.paste("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 1)
+        self.assertIn("Recorded before this failure: 2026-12-30.", err)
+        self.assertIn("Error: disk full", err)
+
+    def test_option_combinations(self):
+        for argv, message in (
+            (["--paste", "--date", DAY], "cannot be combined"),
+            (["--paste", "--dmitri", "4"], "cannot be combined"),
+            (["--paste", "--leaderboard"], "not allowed with"),
+            (["--yes", "--leaderboard"], "--yes only applies to --paste"),
+        ):
+            with self.subTest(argv=argv):
+                status, _, err = self.run_main(cli.main, *argv)
+                self.assertEqual(status, 2)
+                self.assertIn(message, err)
+
+
+class DailyPasteTests(PasteTestCase):
+    def setUp(self):
+        super().setUp()
+        for command in (
+            ["init", "-q"],
+            ["config", "user.email", "test@example.invalid"],
+            ["config", "user.name", "Test"],
+            ["config", "commit.gpgsign", "false"],
+            ["commit", "-q", "--allow-empty", "-m", "init"],
+        ):
+            subprocess.run(["git", *command], cwd=self.paths.root, check=True)
+
+    def log(self):
+        result = subprocess.run(
+            ["git", "log", "--format=%s"],
+            cwd=self.paths.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.splitlines()
+
+    def daily(self, *argv, **kwargs):
+        return self.run_main(
+            daily.main, "--paste", str(self.chat), "--skip-tests", "--skip-push", *argv, **kwargs
+        )
+
+    def test_each_recorded_day_gets_its_own_commit_and_all_go_to_photos(self):
+        self.at("2027-01-01T09:00")
+        with mock.patch.object(daily, "import_to_photos") as photos:
+            status, out, _ = self.daily("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            self.log(),
+            [
+                "Add Wordle Golf results for 2026-12-31",
+                "Add Wordle Golf results for 2026-12-30",
+                "init",
+            ],
+        )
+        photos.assert_called_once_with(
+            [self.paths.scorecard_png(DAY), self.paths.scorecard_png("2026-12-31")]
+        )
+        self.copy_png.assert_called_once_with(self.paths.scorecard_png("2026-12-31"))
+        self.assertIn("CURRENT STANDINGS - Hole 2/18", out)
+
+    def test_nothing_ready_ends_quietly_without_commit_or_photos(self):
+        self.at("2026-12-31T09:00")
+        with mock.patch.object(daily, "import_to_photos") as photos:
+            status, out, err = self.daily("--yes", text=CHAT_STACKED)
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("Waiting: 2026-12-30", out)
+        self.assertEqual(self.log(), ["init"])
+        photos.assert_not_called()
+        self.copy_png.assert_not_called()
+
+    def test_declining_ends_quietly_too(self):
+        with mock.patch.object(daily, "import_to_photos") as photos:
+            status, out, _ = self.daily(answers=["n"])
+        self.assertEqual(status, 0)
+        self.assertIn("Nothing was recorded.", out)
+        self.assertEqual(self.log(), ["init"])
+        photos.assert_not_called()
+
+    def test_unreadable_text_gets_the_summary(self):
+        status, _, err = self.daily("--yes", text="nothing here\n")
+        self.assertEqual(status, 1)
+        self.assertIn("No Wordle results were found", err)
+        self.assertIn("NOT done: scores recorded, committed, imported into Apple Photos.", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,10 +13,10 @@ import random
 import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
-from wordle_golf import render, store
+from wordle_golf import render, shares, store
 from wordle_golf.commentary import generate_commentary
 from wordle_golf.league import League
 from wordle_golf.scoring import (
@@ -94,6 +94,27 @@ def _write_artifacts(connection: sqlite3.Connection, league: League, hole: Hole)
             f"Scores for {hole.date} are saved, but writing the scorecard files failed: {exc}. "
             f"Fix the cause, then run: wordle-golf.py --regenerate {hole.date}"
         ) from exc
+
+
+def plan_from_chat(
+    league: League, text: str, now: datetime | None = None
+) -> tuple[shares.ParsedText, shares.Plan]:
+    """Read Wordle results from copied chat text and decide which days are ready.
+
+    Nothing is recorded: the caller shows the plan and records each day with
+    ``add_daily_score``.
+    """
+    parsed = shares.parse_chat_text(text, league.chat_name_lookup())
+    with store.open_db(league.paths.db_file) as connection:
+        latest = store.latest_date(connection)
+    plan = shares.plan_days(
+        parsed.shares,
+        league.players,
+        latest_recorded=latest,
+        now=now or datetime.now(),  # puzzle days follow the local clock
+        grace_hours=league.grace_hours,
+    )
+    return parsed, plan
 
 
 def current_round(league: League) -> store.RoundState:

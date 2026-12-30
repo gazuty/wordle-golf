@@ -12,7 +12,7 @@ import argparse
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -44,7 +44,18 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         type=cli.argparse_type(parse_date),
         help="Score date, YYYY-MM-DD (default: yesterday)",
     )
-    cli.add_player_arguments(parser, players, required=True)
+    cli.add_player_arguments(parser, players, required=False)
+    parser.add_argument(
+        "--paste",
+        nargs="?",
+        const=cli.CLIPBOARD,
+        metavar="FILE",
+        help="Take the results from chat messages copied to the clipboard (or from FILE; "
+        "'-' reads standard input) instead of the player options. Records every day that is ready.",
+    )
+    parser.add_argument(
+        "--yes", action="store_true", help="With --paste: record without asking for confirmation"
+    )
     parser.add_argument("--skip-tests", action="store_true", help="Skip the unit tests")
     parser.add_argument("--skip-commit", action="store_true", help="Do not commit (or push)")
     parser.add_argument("--skip-push", action="store_true", help="Do not push after the commit")
@@ -144,51 +155,59 @@ def push_results(paths: Paths) -> None:
     run_command(["git", "push"], cwd=paths.root)
 
 
-def main(argv: Sequence[str] | None = None, league: League | None = None) -> int:
-    """Entry point. Returns the process exit status."""
-    league = cli.load_league_or_exit(league)
-    args = build_parser(league.players).parse_args(argv)
-    paths = league.paths
-    date_value = args.date or yesterday_string()
-    # Every player option is required, so no value can be None here.
-    attempts = {
-        player: value
-        for player, value in cli.attempts_from_args(args, league.players).items()
-        if value is not None
-    }
+Step = tuple[str, bool, Callable[[], None]]
 
-    # Each entry: (what it is called in the summary, whether to run it, the step).
-    steps = [
+
+def check_arguments(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, given: dict[str, int], players: int
+) -> None:
+    """Scores come either from the player options or from --paste, never a mixture."""
+    if args.paste is not None:
+        if given or args.date:
+            parser.error("--paste takes the dates and scores from the chat text.")
+    elif len(given) != players:
+        parser.error("Give every player's score, or use --paste.")
+    if args.yes and args.paste is None:
+        parser.error("--yes only applies to --paste.")
+
+
+def build_steps(
+    args: argparse.Namespace, league: League, given: dict[str, int], recorded: list[str]
+) -> list[Step]:
+    """The steps in order, as (name in the summary, whether to run it, the step).
+
+    ``recorded`` is filled by the recording step with each date it records;
+    the later steps act on every one of them.
+    """
+    paths = league.paths
+
+    def record() -> None:
+        if args.paste is None:
+            date_value = args.date or yesterday_string()
+            holes = [cli.record_and_report(league, date_value, given)]
+        else:
+            holes = cli.record_from_chat(league, args.paste, assume_yes=args.yes)
+        recorded.extend(hole.date for hole in holes)
+
+    def commit() -> None:
+        for date_value in recorded:
+            commit_results(paths, date_value)
+
+    def share() -> None:
+        import_to_photos([paths.scorecard_png(date_value) for date_value in recorded])
+
+    return [
         ("unit tests", not args.skip_tests, run_tests),
-        (
-            "scores recorded",
-            True,
-            lambda: cli.record_and_report(league, date_value, attempts),
-        ),
-        ("committed", not args.skip_commit, lambda: commit_results(paths, date_value)),
-        (
-            "pushed",
-            not (args.skip_commit or args.skip_push),
-            lambda: push_results(paths),
-        ),
-        (
-            "imported into Apple Photos",
-            not args.skip_photos,
-            lambda: import_to_photos([paths.scorecard_png(date_value)]),
-        ),
+        ("scores recorded", True, record),
+        ("committed", not args.skip_commit, commit),
+        ("pushed", not (args.skip_commit or args.skip_push), lambda: push_results(paths)),
+        ("imported into Apple Photos", not args.skip_photos, share),
     ]
 
-    done: list[str] = []
-    if not args.skip_commit:
-        # A precondition rather than a step: nothing may be recorded if the
-        # commit that follows would land in the wrong repository.
-        try:
-            check_data_repository(paths)
-        except StepFailed as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            print("Done: nothing.", file=sys.stderr)
-            return 1
 
+def run_steps(steps: list[Step], recorded: list[str], league: League) -> int:
+    """Run the wanted steps in order, stopping at the first failure with a summary."""
+    done: list[str] = []
     for position, (name, wanted, step) in enumerate(steps):
         if not wanted:
             continue
@@ -206,5 +225,38 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
             return 1
         done.append(name)
         if name == "scores recorded":
+            if not recorded:
+                # --paste found no day that is ready, or the answer was no:
+                # there is nothing to commit, push or share.
+                return 0
             cli.print_leaderboard(league)
     return 0
+
+
+def main(argv: Sequence[str] | None = None, league: League | None = None) -> int:
+    """Entry point. Returns the process exit status."""
+    league = cli.load_league_or_exit(league)
+    parser = build_parser(league.players)
+    args = parser.parse_args(argv)
+    given = {
+        player: value
+        for player, value in cli.attempts_from_args(args, league.players).items()
+        if value is not None
+    }
+    check_arguments(parser, args, given, len(league.players))
+
+    if not args.skip_commit:
+        # A precondition rather than a step: nothing may be recorded if the
+        # commit that follows would land in the wrong repository.
+        try:
+            check_data_repository(league.paths)
+        except StepFailed as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            print("Done: nothing.", file=sys.stderr)
+            return 1
+
+    recorded: list[str] = []
+    status = run_steps(build_steps(args, league, given, recorded), recorded, league)
+    if status == 0 and recorded and args.paste is not None:
+        cli.copy_scorecard_for_pasting(league, recorded[-1])
+    return status

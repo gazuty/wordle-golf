@@ -72,7 +72,7 @@ class DailyRunTests(TempRepoTestCase):
             mock.patch.object(
                 daily.cli,
                 "record_and_report",
-                side_effect=lambda *a: order.append("record"),
+                side_effect=lambda *a: order.append("record") or mock.Mock(date=DATE),
             ),
             mock.patch.object(daily.cli, "print_leaderboard"),
             mock.patch.object(
@@ -205,7 +205,10 @@ class DailyRunTests(TempRepoTestCase):
 
     def test_bad_arguments_are_usage_errors(self):
         for argv, message in (
-            (["--dmitri", "4"], "required"),
+            (["--dmitri", "4"], "Give every player's score, or use --paste"),
+            (["--paste", *SCORES], "--paste takes the dates and scores"),
+            (["--paste", "--date", DATE], "--paste takes the dates and scores"),
+            ([*SCORES, "--yes"], "--yes only applies to --paste"),
             (["--date", "24-03-2026", *SCORES], "YYYY-MM-DD"),
             (["--dmitri", "0", "--cara", "3", "--aj", "5", "--bo", "X"], "1-7 or X"),
         ):

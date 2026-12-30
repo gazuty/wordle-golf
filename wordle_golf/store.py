@@ -189,6 +189,12 @@ def latest_round_start(connection: sqlite3.Connection) -> str | None:
     return None if row is None else row["round_start_date"]
 
 
+def latest_date(connection: sqlite3.Connection) -> str | None:
+    """The date of the most recently recorded hole."""
+    value = connection.execute("SELECT MAX(date) AS date FROM holes").fetchone()["date"]
+    return None if value is None else str(value)
+
+
 def current_round(connection: sqlite3.Connection, players: Sequence[str]) -> RoundState:
     """The round in progress, derived from the most recent hole."""
     round_start = latest_round_start(connection)
@@ -214,7 +220,7 @@ def record_hole(
     the latest recorded one is refused: accepting it would give a hole number
     that contradicts the calendar.
     """
-    latest = connection.execute("SELECT MAX(date) AS date FROM holes").fetchone()["date"]
+    latest = latest_date(connection)
     players = tuple(attempts)
     if load_hole(connection, players, date) is not None:
         raise ValueError(f"Scores for {date} already exist.")

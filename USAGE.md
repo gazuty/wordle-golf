@@ -26,6 +26,49 @@ Refused, with nothing written:
 - a date earlier than the latest recorded hole, or in the future
 - an invalid date or attempt count
 
+## Recording from a chat
+
+If the players post their Wordle shares in a chat (for example
+`Wordle 2,020 4/6` followed by the grid), copy the messages and let the tool
+read them:
+
+1. In the chat's desktop app, select the day's messages, from the first
+   player's name to the end of the last share, and copy them.
+2. Run `.venv/bin/python wordle-golf.py --paste`.
+3. Check the preview and answer `y`.
+4. Paste into the chat: the scorecard image is on the clipboard.
+
+```text
+Wordle results found:
+  2026-12-30  Wordle 2,020   Dmitri 4   Cara 4   Aj 3   Bo X (no post)
+Record these? [y/N]
+```
+
+How it reads the text:
+
+- The date comes from the puzzle number, not from when the message was posted.
+- A result belongs to the author named above it. A player's chat display name
+  must match their name in `league.json`, or be listed under `chat_names`.
+- Other messages, other games and the grids are ignored. `X/6` is a failed
+  Wordle; the `*` of hard mode is ignored.
+- Several days can be pasted at once; they are recorded oldest first. Days
+  already recorded are left alone.
+
+When someone has not posted:
+
+- Until the cutoff (the end of the day plus `grace_hours`, by default noon the
+  next day) the day waits, and so do any later days. Paste again later.
+- After the cutoff the missing player is scored X. The preview marks them
+  `(no post)`, so check that you copied the whole day before answering `y`.
+- A day nobody posted for is not a hole.
+
+It stops, recording nothing, if a player has two different results for one
+day, or if a player would be scored X while the text holds a result whose
+author it could not work out.
+
+`--paste FILE` reads a text file instead of the clipboard (`-` for standard
+input), and `--yes` skips the question.
+
 ## Viewing
 
 ```bash
@@ -62,6 +105,12 @@ In order:
    Git repository
 4. `git push` from there
 5. import the day's PNG into Apple Photos
+
+`daily-run.py --paste` takes the scores from copied chat messages instead of
+the player options (see "Recording from a chat"). It records every day that is
+ready, commits each one separately, imports each scorecard into Photos, and
+leaves the latest scorecard image on the clipboard. If no day is ready it stops
+there, having changed nothing.
 
 Skip steps with `--skip-tests`, `--skip-commit` (which also skips the push),
 `--skip-push` and `--skip-photos`.

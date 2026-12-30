@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +19,8 @@ DATA_DIR_VARIABLE = "WORDLE_GOLF_DATA"
 DEFAULT_DATA_DIR = REPO_ROOT.parent / "wordle-golf-data"
 CONFIG_NAME = "league.json"
 DEFAULT_TOURNAMENT = "Wordle Golf"
+DEFAULT_GRACE_HOURS = 12.0
+MAX_GRACE_HOURS = 72
 
 # The image layouts have room for this many rows.
 MIN_PLAYERS, MAX_PLAYERS = 2, 4
@@ -44,6 +46,16 @@ class League:
     paths: Paths
     players: tuple[str, ...]
     tournament: str = DEFAULT_TOURNAMENT
+    # Hours after the end of a puzzle's day before a player who has not posted
+    # is scored as failed (12 = noon the next day).
+    grace_hours: float = DEFAULT_GRACE_HOURS
+    # Extra chat display names for a player, when theirs differs from the
+    # name used here: (display name, player) pairs.
+    chat_names: tuple[tuple[str, str], ...] = ()
+
+    def chat_name_lookup(self) -> dict[str, str]:
+        """Every chat display name that identifies a player, the player's own name included."""
+        return {**{player: player for player in self.players}, **dict(self.chat_names)}
 
 
 def data_root(environ: Mapping[str, str] | None = None) -> Path:
@@ -84,9 +96,47 @@ def load_league(root: Path | None = None) -> League:
             f"{config_file}: 'tournament' must be one line of 1 to "
             f"{MAX_TOURNAMENT_LENGTH} characters."
         )
+    players = validate_players(raw.get("players"), config_file)
     return League(
-        Paths(root), validate_players(raw.get("players"), config_file), tournament.strip()
+        Paths(root),
+        players,
+        tournament.strip(),
+        validate_grace_hours(raw.get("grace_hours", DEFAULT_GRACE_HOURS), config_file),
+        validate_chat_names(raw.get("chat_names", {}), players, config_file),
     )
+
+
+def validate_grace_hours(value: object, source: Path) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise LeagueError(f"{source}: 'grace_hours' must be a number.")
+    if not 0 <= value <= MAX_GRACE_HOURS:
+        raise LeagueError(f"{source}: 'grace_hours' must be between 0 and {MAX_GRACE_HOURS}.")
+    return float(value)
+
+
+def validate_chat_names(
+    value: object, players: Sequence[str], source: Path
+) -> tuple[tuple[str, str], ...]:
+    """Check ``{"player": ["display name", ...]}`` and return (display name, player) pairs."""
+    if not isinstance(value, dict):
+        raise LeagueError(f"{source}: 'chat_names' must map a player to a list of display names.")
+    pairs: dict[str, str] = {player.casefold(): player for player in players}
+    result: list[tuple[str, str]] = []
+    for player, display_names in value.items():
+        if player not in players:
+            raise LeagueError(f"{source}: 'chat_names' names {player!r}, who is not a player.")
+        if not isinstance(display_names, list) or not all(
+            isinstance(name, str) and name.strip() for name in display_names
+        ):
+            raise LeagueError(f"{source}: 'chat_names' for {player} must be a list of names.")
+        for name in display_names:
+            owner = pairs.setdefault(name.strip().casefold(), player)
+            if owner != player:
+                raise LeagueError(
+                    f"{source}: chat name {name.strip()!r} is given to both {owner} and {player}."
+                )
+            result.append((name.strip(), player))
+    return tuple(result)
 
 
 def validate_players(players: object, source: Path) -> tuple[str, ...]:
