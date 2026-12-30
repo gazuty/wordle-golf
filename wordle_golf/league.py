@@ -31,7 +31,18 @@ MIN_PLAYERS, MAX_PLAYERS = 2, 4
 _NAME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9]{0,9}")
 MAX_TOURNAMENT_LENGTH = 40
 _RESERVED_OPTIONS = frozenset(
-    {"date", "leaderboard", "show", "scorecard", "regenerate", "photos", "help", "h"}
+    {
+        "date",
+        "leaderboard",
+        "show",
+        "scorecard",
+        "regenerate",
+        "photos",
+        "paste",
+        "yes",
+        "help",
+        "h",
+    }
 )
 
 

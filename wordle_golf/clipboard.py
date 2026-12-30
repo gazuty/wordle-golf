@@ -50,3 +50,5 @@ def copy_png(image: Path) -> None:
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "").strip() or f"exit code {exc.returncode}"
         raise ClipboardError(f"Could not copy the image to the clipboard: {detail}") from exc
+    except OSError as exc:
+        raise ClipboardError(f"Could not copy the image to the clipboard: {exc}") from exc

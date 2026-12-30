@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -24,6 +25,9 @@ from wordle_golf.store import REPO_ROOT, Paths
 
 # tests/test_real_data.py runs only when this is set to 1.
 REAL_DATA_TEST_VARIABLE = "WORDLE_GOLF_TEST_REAL_DATA"
+
+
+RECORDING_STEP = "scores recorded"
 
 
 class StepFailed(RuntimeError):
@@ -132,23 +136,19 @@ def run_tests() -> None:
     )
 
 
-def commit_results(paths: Paths, date_value: str) -> None:
-    """Commit exactly the files a scoring run writes, and nothing else staged."""
-    files = [
-        str(path.relative_to(paths.root))
-        for path in (
-            paths.current_json,
-            paths.scores_json,
-            paths.db_file,
-            paths.scorecard_text(date_value),
-            paths.scorecard_png(date_value),
-        )
-    ]
+def commit_results(paths: Paths, dates: Sequence[str]) -> None:
+    """Commit exactly the files a scoring run writes, and nothing else staged.
+
+    Several days recorded in one run go into one commit: the exports describe
+    the state after the last of them, so a commit per day would be misleading.
+    """
+    written = [paths.current_json, paths.scores_json, paths.db_file]
+    for date_value in dates:
+        written += [paths.scorecard_text(date_value), paths.scorecard_png(date_value)]
+    files = [str(path.relative_to(paths.root)) for path in written]
     run_command(["git", "add", "--", *files], cwd=paths.root)
-    run_command(
-        ["git", "commit", "-m", f"Add Wordle Golf results for {date_value}", "--", *files],
-        cwd=paths.root,
-    )
+    message = f"Add Wordle Golf results for {', '.join(dates)}"
+    run_command(["git", "commit", "-m", message, "--", *files], cwd=paths.root)
 
 
 def push_results(paths: Paths) -> None:
@@ -167,8 +167,20 @@ def check_arguments(
             parser.error("--paste takes the dates and scores from the chat text.")
     elif len(given) != players:
         parser.error("Give every player's score, or use --paste.")
-    if args.yes and args.paste is None:
-        parser.error("--yes only applies to --paste.")
+    cli.check_paste_arguments(args, parser)
+
+
+def dates_recorded_since(league: League, before: Sequence[str]) -> list[str]:
+    """The dates in the database now that were not there ``before``.
+
+    Asking the database, rather than trusting what a step returned, keeps the
+    summary true when a step fails part-way through several days.
+    """
+    try:
+        return [day for day in rounds.recorded_dates(league) if day not in before]
+    except (OSError, sqlite3.Error):
+        # The database cannot be read; the failure being reported says why.
+        return []
 
 
 def build_steps(
@@ -176,29 +188,30 @@ def build_steps(
 ) -> list[Step]:
     """The steps in order, as (name in the summary, whether to run it, the step).
 
-    ``recorded`` is filled by the recording step with each date it records;
-    the later steps act on every one of them.
+    ``recorded`` is filled by the recording step with each date it records,
+    including when it then fails; the later steps act on every one of them.
     """
     paths = league.paths
 
     def record() -> None:
-        if args.paste is None:
-            date_value = args.date or yesterday_string()
-            holes = [cli.record_and_report(league, date_value, given)]
-        else:
-            holes = cli.record_from_chat(league, args.paste, assume_yes=args.yes)
-        recorded.extend(hole.date for hole in holes)
+        before = rounds.recorded_dates(league)
+        try:
+            if args.paste is None:
+                cli.record_and_report(league, args.date or yesterday_string(), given)
+            else:
+                cli.record_from_chat(league, args.paste, assume_yes=args.yes)
+        finally:
+            recorded.extend(dates_recorded_since(league, before))
 
     def commit() -> None:
-        for date_value in recorded:
-            commit_results(paths, date_value)
+        commit_results(paths, recorded)
 
     def share() -> None:
         import_to_photos([paths.scorecard_png(date_value) for date_value in recorded])
 
     return [
         ("unit tests", not args.skip_tests, run_tests),
-        ("scores recorded", True, record),
+        (RECORDING_STEP, True, record),
         ("committed", not args.skip_commit, commit),
         ("pushed", not (args.skip_commit or args.skip_push), lambda: push_results(paths)),
         ("imported into Apple Photos", not args.skip_photos, share),
@@ -215,16 +228,22 @@ def run_steps(steps: list[Step], recorded: list[str], league: League) -> int:
             step()
         except (StepFailed, *cli.USER_ERRORS) as exc:
             not_done = [later for later, later_wanted, _ in steps[position:] if later_wanted]
-            if isinstance(exc, rounds.ArtifactError):
-                # The database commit happened; only the files after it are missing.
-                done.append(name)
-                not_done[0] = "scorecard files written"
+            if name == RECORDING_STEP and recorded:
+                # Some days reached the database before the failure. For an
+                # ArtifactError that includes the day that failed: its scores
+                # are saved and only the files written after them are missing.
+                done.append(f"{name} for {', '.join(recorded)}")
+                not_done[0] = (
+                    "scorecard files written"
+                    if isinstance(exc, rounds.ArtifactError)
+                    else "the remaining days recorded"
+                )
             print(f"Error: {exc}", file=sys.stderr)
             print(f"Done: {', '.join(done) or 'nothing'}.", file=sys.stderr)
             print(f"NOT done: {', '.join(not_done)}.", file=sys.stderr)
             return 1
         done.append(name)
-        if name == "scores recorded":
+        if name == RECORDING_STEP:
             if not recorded:
                 # --paste found no day that is ready, or the answer was no:
                 # there is nothing to commit, push or share.
@@ -257,6 +276,7 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
 
     recorded: list[str] = []
     status = run_steps(build_steps(args, league, given, recorded), recorded, league)
-    if status == 0 and recorded and args.paste is not None:
+    if recorded and args.paste is not None:
+        # Whatever happened to the later steps, the scorecard can still be posted.
         cli.copy_scorecard_for_pasting(league, recorded[-1])
     return status

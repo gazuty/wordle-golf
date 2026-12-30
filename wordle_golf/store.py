@@ -189,10 +189,15 @@ def latest_round_start(connection: sqlite3.Connection) -> str | None:
     return None if row is None else row["round_start_date"]
 
 
+def recorded_dates(connection: sqlite3.Connection) -> list[str]:
+    """The date of every recorded hole, oldest first."""
+    return [row["date"] for row in connection.execute("SELECT date FROM holes ORDER BY date")]
+
+
 def latest_date(connection: sqlite3.Connection) -> str | None:
     """The date of the most recently recorded hole."""
-    value = connection.execute("SELECT MAX(date) AS date FROM holes").fetchone()["date"]
-    return None if value is None else str(value)
+    dates = recorded_dates(connection)
+    return dates[-1] if dates else None
 
 
 def current_round(connection: sqlite3.Connection, players: Sequence[str]) -> RoundState:

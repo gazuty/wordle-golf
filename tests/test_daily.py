@@ -67,12 +67,13 @@ class DailyRunTests(TempRepoTestCase):
 
     def test_steps_run_in_order_tests_first(self):
         order = []
+        real_record = daily.cli.record_and_report
         with (
             mock.patch.object(daily, "run_tests", side_effect=lambda: order.append("tests")),
             mock.patch.object(
                 daily.cli,
                 "record_and_report",
-                side_effect=lambda *a: order.append("record") or mock.Mock(date=DATE),
+                side_effect=lambda *a: order.append("record") or real_record(*a),
             ),
             mock.patch.object(daily.cli, "print_leaderboard"),
             mock.patch.object(
@@ -129,7 +130,7 @@ class DailyRunTests(TempRepoTestCase):
             status, _, err = self.run_daily("--skip-tests", "--skip-push", "--skip-photos")
         self.assertEqual(status, 1)
         self.assertIn("are saved", err)
-        self.assertIn("Done: scores recorded.", err)
+        self.assertIn(f"Done: scores recorded for {DATE}.", err)
         self.assertIn("NOT done: scorecard files written, committed.", err)
         self.assertEqual(daily.rounds.current_round(self.league).holes_played, 1)
         self.assertEqual(self.commit_count(), 1)

@@ -105,16 +105,21 @@ def plan_from_chat(
     ``add_daily_score``.
     """
     parsed = shares.parse_chat_text(text, league.chat_name_lookup())
-    with store.open_db(league.paths.db_file) as connection:
-        latest = store.latest_date(connection)
     plan = shares.plan_days(
         parsed.shares,
         league.players,
-        latest_recorded=latest,
+        recorded_dates=set(recorded_dates(league)),
+        unattributed=parsed.unattributed,
         now=now or datetime.now(),  # puzzle days follow the local clock
         grace_hours=league.grace_hours,
     )
     return parsed, plan
+
+
+def recorded_dates(league: League) -> list[str]:
+    """The date of every recorded hole, oldest first."""
+    with store.open_db(league.paths.db_file) as connection:
+        return store.recorded_dates(connection)
 
 
 def current_round(league: League) -> store.RoundState:

@@ -50,6 +50,12 @@ class ClipboardTests(TempRepoTestCase):
             self.assertRaisesRegex(clipboard.ClipboardError, r"not allowed \(-1743\)"),
         ):
             clipboard.copy_png(image)
+        with (
+            mock.patch.object(clipboard.shutil, "which", return_value="/usr/bin/osascript"),
+            mock.patch.object(clipboard.subprocess, "run", side_effect=OSError("cannot execute")),
+            self.assertRaisesRegex(clipboard.ClipboardError, "cannot execute"),
+        ):
+            clipboard.copy_png(image)
 
 
 if __name__ == "__main__":

@@ -47,12 +47,21 @@ Record these? [y/N]
 How it reads the text:
 
 - The date comes from the puzzle number, not from when the message was posted.
-- A result belongs to the author named above it. A player's chat display name
-  must match their name in `league.json`, or be listed under `chat_names`.
+- A result belongs to the author named above it, so copy whole messages,
+  including each name and time. A player's chat display name must match their
+  name in `league.json`, or be listed under `chat_names`.
+- A result is never guessed. If the author cannot be worked out (someone
+  outside the league, or a message copied without its name) the preview says
+  `Could not tell who posted`. One case is ambiguous and treated the same way:
+  a one-word message directly above a timestamp looks like a new author's name.
+- Only a share at the start of a line counts; a result quoted inside a
+  sentence does not.
 - Other messages, other games and the grids are ignored. `X/6` is a failed
   Wordle; the `*` of hard mode is ignored.
 - Several days can be pasted at once; they are recorded oldest first. Days
   already recorded are left alone.
+- Holes are entered in date order. A day older than the latest recorded hole
+  is reported as `NOT recorded and cannot be added`.
 
 When someone has not posted:
 
@@ -60,14 +69,20 @@ When someone has not posted:
   next day) the day waits, and so do any later days. Paste again later.
 - After the cutoff the missing player is scored X. The preview marks them
   `(no post)`, so check that you copied the whole day before answering `y`.
-- A day nobody posted for is not a hole.
+- A day nobody posted for is not a hole. But the text may simply not have
+  included it, and recording a later day closes it for good, so the preview
+  lists such days (`NOTE: no results here for ...`). Answering `y` accepts
+  the gap; `--yes` refuses it.
 
-It stops, recording nothing, if a player has two different results for one
-day, or if a player would be scored X while the text holds a result whose
-author it could not work out.
+It stops, recording nothing, if:
 
-`--paste FILE` reads a text file instead of the clipboard (`-` for standard
-input), and `--yes` skips the question.
+- a player has two different results for a day about to be recorded;
+- a result with no known author could belong to a player about to be scored
+  X, or is for a day that recording would close.
+
+`--paste FILE` reads a text file instead of the clipboard, and `--yes` skips
+the question. `--paste -` reads standard input and needs `--yes`, because the
+question could not be answered.
 
 ## Viewing
 
@@ -108,9 +123,16 @@ In order:
 
 `daily-run.py --paste` takes the scores from copied chat messages instead of
 the player options (see "Recording from a chat"). It records every day that is
-ready, commits each one separately, imports each scorecard into Photos, and
-leaves the latest scorecard image on the clipboard. If no day is ready it stops
-there, having changed nothing.
+ready, commits them together in one commit, imports each scorecard into
+Photos, and leaves the latest scorecard image on the clipboard (also when a
+later step fails, so the scorecard can still be posted). If no day is ready it
+stops there, having changed nothing. If recording fails part-way through
+several days, the summary names the days that were recorded:
+
+```text
+Done: scores recorded for 2026-12-30.
+NOT done: the remaining days recorded, committed, pushed, imported into Apple Photos.
+```
 
 Skip steps with `--skip-tests`, `--skip-commit` (which also skips the push),
 `--skip-push` and `--skip-photos`.
@@ -128,6 +150,7 @@ duplicate.
 
 | NOT done | Finish with |
 |----------|-------------|
+| the remaining days recorded | run `daily-run.py --paste` again with the same text: recorded days are left alone; commit the earlier days by hand as below |
 | scorecard files written | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |

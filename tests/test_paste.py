@@ -7,6 +7,7 @@ from unittest import mock
 
 from tests.helpers import CHAT_INLINE, CHAT_STACKED, TempRepoTestCase, captured_output
 from wordle_golf import cli, clipboard, daily, rounds
+from wordle_golf.scoring import today_string
 
 DAY = "2026-12-30"  # Wordle 2,020
 NEXT_DAY = (
@@ -28,11 +29,20 @@ class PasteTestCase(TempRepoTestCase):
         self.read_clipboard = reader.start()
         self.addCleanup(reader.stop)
 
+        # Late on the day the chat fixtures are for, unless a test says otherwise.
+        self.at("2026-12-30T22:00")
+
     def at(self, moment):
-        """Freeze the clock that decides whether a day's cutoff has passed."""
+        """Freeze both clocks: the cutoff check and the refusal of future dates."""
+        now = datetime.fromisoformat(moment)
         clock = mock.patch.object(rounds, "datetime", wraps=datetime)
-        clock.start().now.return_value = datetime.fromisoformat(moment)
+        clock.start().now.return_value = now
         self.addCleanup(clock.stop)
+        today = mock.patch.object(
+            rounds, "today_string", side_effect=lambda today=None: today_string(today or now.date())
+        )
+        today.start()
+        self.addCleanup(today.stop)
 
     def run_main(self, main, *argv, text=CHAT_INLINE, answers=()):
         self.chat.write_text(text, encoding="utf-8")
@@ -114,6 +124,46 @@ class CliPasteTests(PasteTestCase):
         self.assertIn("chat_names", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
 
+    def test_unknown_author_blocks_a_day_the_plan_would_close(self):
+        self.at("2027-01-01T09:00")
+        text = "Stranger  8:00 AM\nWordle 2,020 2/6\n" + NEXT_DAY
+        status, out, err = self.paste(text=text, answers=["y"])
+        self.assertEqual(status, 1)
+        self.assertIn("Could not tell who posted: Wordle 2,020 2/6 (2026-12-30)", out)
+        self.assertIn("a result for 2026-12-30 has no known author", err)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 0)
+
+    def test_a_gap_is_pointed_out_and_needs_a_person_to_confirm(self):
+        self.at("2027-01-03T09:00")
+        self.paste("--yes")  # 2026-12-30
+        later = NEXT_DAY.replace("2,021", "2,023")  # 2027-01-02: two days missing
+        status, out, err = self.paste("--yes", text=later)
+        self.assertEqual(status, 1)
+        self.assertIn("NOTE: no results here for 2026-12-31, 2027-01-01.", out)
+        self.assertIn("--yes will not close days unseen", err)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+        status, out, _ = self.paste(text=later, answers=["y"])
+        self.assertEqual(status, 0)
+        self.assertIn("NOTE: no results here for 2026-12-31, 2027-01-01.", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 2)
+
+    def test_a_day_older_than_the_latest_hole_is_reported_as_not_recorded(self):
+        self.at("2027-01-01T09:00")
+        self.paste("--yes", text=NEXT_DAY)  # 2026-12-31 only
+        status, out, _ = self.paste("--yes")  # 2026-12-30, now too late
+        self.assertEqual(status, 0)
+        self.assertIn("Nothing to record yet.", out)
+        self.assertIn("NOT recorded and cannot be added: 2026-12-30.", out)
+        self.assertNotIn("Already recorded", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
+    def test_a_future_dated_result_is_left_alone_whatever_the_real_date(self):
+        status, out, _ = self.paste("--yes", text=CHAT_INLINE + NEXT_DAY)
+        self.assertEqual(status, 0)
+        self.assertIn("Dated after today, left alone: 2026-12-31.", out)
+        self.assertEqual(rounds.current_round(self.league).holes_played, 1)
+
     def test_unknown_author_is_only_a_note_when_every_player_posted(self):
         text = "Stranger  8:00 AM\nWordle 2,020 2/6\n" + CHAT_INLINE
         status, out, _ = self.paste("--yes", text=text)
@@ -180,6 +230,7 @@ class CliPasteTests(PasteTestCase):
             (["--paste", "--dmitri", "4"], "cannot be combined"),
             (["--paste", "--leaderboard"], "not allowed with"),
             (["--yes", "--leaderboard"], "--yes only applies to --paste"),
+            (["--paste", "-"], "cannot ask for confirmation: add --yes"),
         ):
             with self.subTest(argv=argv):
                 status, _, err = self.run_main(cli.main, *argv)
@@ -214,19 +265,23 @@ class DailyPasteTests(PasteTestCase):
             daily.main, "--paste", str(self.chat), "--skip-tests", "--skip-push", *argv, **kwargs
         )
 
-    def test_each_recorded_day_gets_its_own_commit_and_all_go_to_photos(self):
+    def uncommitted(self):
+        result = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=self.paths.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return [line for line in result.stdout.splitlines() if "chat.txt" not in line]
+
+    def test_the_recorded_days_share_one_commit_and_all_go_to_photos(self):
         self.at("2027-01-01T09:00")
         with mock.patch.object(daily, "import_to_photos") as photos:
             status, out, _ = self.daily("--yes", text=NEXT_DAY + CHAT_INLINE)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            self.log(),
-            [
-                "Add Wordle Golf results for 2026-12-31",
-                "Add Wordle Golf results for 2026-12-30",
-                "init",
-            ],
-        )
+        self.assertEqual(self.log(), ["Add Wordle Golf results for 2026-12-30, 2026-12-31", "init"])
+        self.assertEqual(self.uncommitted(), [])
         photos.assert_called_once_with(
             [self.paths.scorecard_png(DAY), self.paths.scorecard_png("2026-12-31")]
         )
@@ -250,6 +305,54 @@ class DailyPasteTests(PasteTestCase):
         self.assertIn("Nothing was recorded.", out)
         self.assertEqual(self.log(), ["init"])
         photos.assert_not_called()
+
+    def test_a_failure_on_the_second_day_says_which_day_was_recorded(self):
+        self.at("2027-01-01T09:00")
+        real = rounds.add_daily_score
+
+        def fail_on_second(league, date_value, attempts, **kwargs):
+            if date_value == "2026-12-31":
+                raise OSError("disk full")
+            return real(league, date_value, attempts, **kwargs)
+
+        with (
+            mock.patch.object(rounds, "add_daily_score", fail_on_second),
+            mock.patch.object(daily, "import_to_photos") as photos,
+        ):
+            status, _, err = self.daily("--yes", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 1)
+        self.assertIn("Done: scores recorded for 2026-12-30.", err)
+        self.assertIn(
+            "NOT done: the remaining days recorded, committed, imported into Apple Photos.", err
+        )
+        self.assertEqual(self.log(), ["init"])
+        photos.assert_not_called()
+        # The day that was recorded can still be posted.
+        self.copy_png.assert_called_once_with(self.paths.scorecard_png(DAY))
+
+    def test_a_scorecard_failure_on_the_first_day_counts_its_scores_as_recorded(self):
+        self.at("2027-01-01T09:00")
+        with mock.patch.object(rounds.render, "render_daily_png", side_effect=OSError("disk full")):
+            status, _, err = self.daily("--yes", "--skip-photos", text=NEXT_DAY + CHAT_INLINE)
+        self.assertEqual(status, 1)
+        self.assertIn("Done: scores recorded for 2026-12-30.", err)
+        self.assertIn("NOT done: scorecard files written, committed.", err)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+        self.assertIn("no scorecard image for 2026-12-30 to copy", err)
+        self.copy_png.assert_not_called()
+
+    def test_the_scorecard_is_still_copied_when_a_later_step_fails(self):
+        failure = cli.PhotosImportError("Photos is not available")
+        with mock.patch.object(daily, "import_to_photos", side_effect=failure):
+            status, _, err = self.daily("--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("Done: scores recorded, committed.", err)
+        self.copy_png.assert_called_once_with(self.paths.scorecard_png(DAY))
+
+    def test_standard_input_needs_yes(self):
+        status, _, err = self.run_main(daily.main, "--paste", "-", "--skip-tests")
+        self.assertEqual(status, 2)
+        self.assertIn("add --yes", err)
 
     def test_unreadable_text_gets_the_summary(self):
         status, _, err = self.daily("--yes", text="nothing here\n")
