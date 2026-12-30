@@ -63,10 +63,13 @@ How it reads the text:
   `Could not tell who posted`.
 - Text copied with no times at all has no message boundaries, so a result
   counts only when the player's name is the line directly above it.
-- Two things the text cannot show, so check the preview for them: a message
-  from someone outside the league whose header has no time in it, and a
-  quoted reply copied with the quoted player's name and time (the reply would
-  be read as theirs).
+- What the text cannot show, so check the preview for these:
+  - a message from someone outside the league whose header has no time in it;
+  - a quoted reply copied with the quoted player's name and time, or a
+    message that is nothing but another player's name followed by a
+    timestamp: what follows is read as that player's;
+  - a result written in words that do not resemble `Wordle NUMBER N/6` at
+    all: it is not seen, and after the cutoff its author shows as `(no post)`.
 - Other messages, other games and the grids are ignored. `X/6` is a failed
   Wordle; the `*` of hard mode is ignored.
 - Several days can be pasted at once; they are recorded oldest first. Days
@@ -83,7 +86,9 @@ When someone has not posted:
 - A day nobody posted for is not a hole. But the text may simply not have
   included it, and recording a later day closes it for good, so the preview
   lists such days (`NOTE: no results here for ...`). Answering `y` accepts
-  the gap; `--yes` refuses it.
+  the gap; `--yes` refuses it. Do not fill a gap by hand before recording an
+  earlier ready day: holes go in date order, so that would close the earlier
+  one.
 
 A day cannot be scored from the text when:
 

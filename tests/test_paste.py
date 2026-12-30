@@ -188,6 +188,23 @@ class CliPasteTests(PasteTestCase):
         self.assertIn("Nothing was recorded", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
 
+    def test_a_gap_before_a_problem_day_does_not_hold_back_the_ready_day_under_yes(self):
+        self.at("2027-01-03T09:00")
+        later = NEXT_DAY.replace("2,021", "2,022") + "Bo  9:30 PM\nWordle 2,022 6/6\n"
+        status, out, _ = self.paste("--yes", text=CHAT_INLINE + later)
+        self.assertEqual(status, 0)
+        self.assertIn("STOPPED at 2027-01-01: Bo has two different results.", out)
+        self.assertIn("NOTE: no results here for 2026-12-31 either.", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+
+    def test_a_file_with_a_byte_order_mark_is_read_the_same(self):
+        self.chat.write_text("\ufeff" + CHAT_INLINE, encoding="utf-8")
+        with captured_output() as (out, _):
+            status = cli.main(["--paste", str(self.chat), "--yes"], league=self.league)
+        self.assertEqual(status, 0)
+        self.assertNotIn("Could not tell who posted", out.getvalue())
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+
     def test_a_problem_day_does_not_hold_back_the_days_before_it(self):
         # "Enter that day by hand" alone would close the earlier day for good.
         self.at("2027-01-01T09:00")

@@ -33,7 +33,7 @@ _SHARE_LINE = re.compile(rf"{_RESULT}\*?")
 # ("wordle #2020: 4/6"). It is reported, never scored and never ignored: its
 # author must not be given an X as if they had posted nothing.
 _RESULT_LIKE = re.compile(
-    r"wordle\W{0,3}(\d{1,3}(?:[,.\u00a0\u202f ]?\d{3})*)\W{0,3}([1-6x])\s*/\s*6(?![\d/])",
+    r"wordle\W{0,10}(\d{1,3}(?:[,.\u00a0\u202f ]?\d{3})*)\W{0,10}([1-6x])\s*/\s*6(?![\d/])",
     re.IGNORECASE,
 )
 
@@ -120,6 +120,9 @@ class Stopped:
 
     date: str
     reason: str
+    # Earlier dates with no result in the text that are neither recorded nor
+    # planned. Entering this day by hand makes them impossible to add.
+    closes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -135,7 +138,7 @@ class Plan:
     # Dates in the text that are later than today (a puzzle from a time zone ahead).
     not_yet_due: tuple[str, ...]
     # Dates with no result in the text that fall between the latest recorded
-    # hole and a planned day. Recording the plan makes them impossible to add.
+    # hole and the last planned day. Recording the plan makes them impossible to add.
     skipped: tuple[str, ...]
 
 
@@ -272,9 +275,9 @@ def plan_days(
     The days before it are still planned.
 
     A day nobody posted for does not appear in the text. It is not a hole,
-    but it is listed in ``skipped`` when it lies before a planned or stopped
-    day, because the text may simply not have included it and recording a
-    later day closes it for good.
+    but it is listed (in ``skipped`` before a planned day, in
+    ``Stopped.closes`` before a stopped one), because the text may simply not
+    have included it and recording a later day closes it for good.
     """
     by_day: dict[str, dict[str, set[int]]] = {}
     for share in shares:
@@ -304,7 +307,8 @@ def plan_days(
             break
         reason = _unsafe_to_score(posted, absent, has_unknown=day in unknown)
         if reason is not None:
-            stopped = Stopped(day, reason)
+            planned = [ready.date for ready in days]
+            stopped = Stopped(day, reason, _gaps(planned[-1] if planned else latest, day))
             break
         attempts = {
             player: next(iter(posted[player])) if player in posted else FAILED_ATTEMPTS
@@ -319,7 +323,7 @@ def plan_days(
         tuple(already),
         tuple(too_late),
         tuple(future),
-        _skipped_dates(latest, [day.date for day in days], stopped),
+        _skipped_dates(latest, [day.date for day in days]),
     )
 
 
@@ -341,22 +345,17 @@ def _any_of(names: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
-def _skipped_dates(
-    latest: str | None, planned: Sequence[str], stopped: Stopped | None
-) -> tuple[str, ...]:
-    """Unplanned dates between the latest recorded hole and the last day to be entered.
-
-    That last day is the stopped one when there is one: it is to be entered
-    by hand, which closes the days before it just as recording does.
-    """
-    ends = [*planned, *([stopped.date] if stopped else [])]
-    if not ends:
+def _skipped_dates(latest: str | None, planned: Sequence[str]) -> tuple[str, ...]:
+    """Unplanned dates between the latest recorded hole and the last planned day."""
+    if not planned:
         return ()
-    cursor = date.fromisoformat(latest or ends[0]) + timedelta(days=1)
-    last = date.fromisoformat(ends[-1])
-    skipped = []
-    while cursor < last:
-        if cursor.isoformat() not in planned:
-            skipped.append(cursor.isoformat())
-        cursor += timedelta(days=1)
-    return tuple(skipped)
+    return tuple(day for day in _gaps(latest or planned[0], planned[-1]) if day not in planned)
+
+
+def _gaps(after: str | None, before: str) -> tuple[str, ...]:
+    """Every date strictly between two dates; none when there is no earlier date."""
+    if after is None:
+        return ()
+    first = date.fromisoformat(after) + timedelta(days=1)
+    count = (date.fromisoformat(before) - first).days
+    return tuple((first + timedelta(days=offset)).isoformat() for offset in range(count))

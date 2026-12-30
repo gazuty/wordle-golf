@@ -164,6 +164,9 @@ class ParseChatTextTests(unittest.TestCase):
             "wordle 2,020 2/6",
             "Wordle #2020: 2/6",
             "WORDLE 2020 - 2 / 6",
+            "Wordle 2,020 -- 2/6",
+            "Wordle 2,020 -> 2/6",
+            "Wordle - #2,020 2/6",
         ):
             with self.subTest(line=line):
                 parsed = shares.parse_chat_text(f"Bo  9:10 PM\n{line}\n", NAMES)
@@ -295,11 +298,18 @@ class PlanDaysTests(unittest.TestCase):
         # With nothing recorded yet, only gaps inside the plan count.
         plan = self.plan(found, "2027-01-02T09:00")
         self.assertEqual(plan.skipped, ("2026-12-29", "2026-12-30"))
-        # A day to be entered by hand closes the days before it too.
+        # A day to be entered by hand closes the days before it too. That is
+        # said on the stop, not in ``skipped``: recording the plan closes nothing.
         conflict = [Share("Bo", 2021, 5), Share("Bo", 2021, 3)]
         plan = self.plan(conflict, "2027-01-02T09:00", recorded=["2026-12-28"])
         self.assertEqual((plan.days, plan.stopped.date), ((), "2026-12-31"))
-        self.assertEqual(plan.skipped, ("2026-12-29", "2026-12-30"))
+        self.assertEqual(plan.stopped.closes, ("2026-12-29", "2026-12-30"))
+        plan = self.plan(
+            self.day(2019, **everyone) + conflict, "2027-01-02T09:00", recorded=["2026-12-28"]
+        )
+        self.assertEqual([day.date for day in plan.days], ["2026-12-29"])
+        self.assertEqual((plan.skipped, plan.stopped.closes), ((), ("2026-12-30",)))
+        self.assertEqual(self.plan(conflict, "2027-01-02T09:00").stopped.closes, ())
         # A gap after the last planned day is still open, so it is not listed.
         plan = self.plan(self.day(2018, **everyone), "2027-01-02T09:00", recorded=["2026-12-27"])
         self.assertEqual(plan.skipped, ())
@@ -311,6 +321,7 @@ class PlanDaysTests(unittest.TestCase):
         plan = self.plan(found, "2027-01-02T09:00")
         self.assertEqual([day.date for day in plan.days], ["2026-12-29"])
         self.assertEqual(plan.stopped, shares.Stopped(DAY, "Bo has two different results."))
+        self.assertEqual(plan.stopped.closes, ())
         self.assertEqual(plan.skipped, ())
         # Already recorded: nothing will be written, so nothing to stop for.
         plan = self.plan(conflict, "2026-12-31T13:00", recorded=[DAY])
@@ -342,7 +353,9 @@ class PlanDaysTests(unittest.TestCase):
         self.assertEqual([day.date for day in plan.days], ["2026-12-28"])
         self.assertEqual(
             plan.stopped,
-            shares.Stopped(DAY, "a result has no known author, and it may belong to Bo."),
+            shares.Stopped(
+                DAY, "a result has no known author, and it may belong to Bo.", ("2026-12-29",)
+            ),
         )
         # Before the cutoff the day simply waits.
         plan = self.plan(found, "2026-12-31T09:00", unattributed=[maybe_bo])

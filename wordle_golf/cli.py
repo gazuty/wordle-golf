@@ -201,7 +201,7 @@ def read_chat_text(source: str) -> str:
         return clipboard.read_text()
     if source == "-":
         return sys.stdin.read()
-    return Path(source).read_text(encoding="utf-8")
+    return Path(source).read_text(encoding="utf-8-sig")
 
 
 def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) -> list[str]:
@@ -236,10 +236,15 @@ def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) 
             f"STOPPED at {plan.stopped.date}: {plan.stopped.reason} Enter that day by hand "
             "(after any days listed above are recorded); later days wait until then."
         )
+        if plan.stopped.closes:
+            lines.append(
+                f"NOTE: no results here for {', '.join(plan.stopped.closes)} either. "
+                f"Entering {plan.stopped.date} means those can never be added."
+            )
     if plan.skipped:
         lines.append(
             f"NOTE: no results here for {', '.join(plan.skipped)}. "
-            "Once a later day is recorded or entered, those can never be added."
+            "Recording the days above means those can never be added."
         )
     return lines
 
@@ -306,8 +311,9 @@ def refuse_unsafe_plan(plan: shares.Plan, *, assume_yes: bool) -> None:
     if plan.skipped and assume_yes:
         raise ValueError(
             f"Nothing was recorded: there are no results for {', '.join(plan.skipped)}, and "
-            "--yes will not close days unseen. Run again without --yes to confirm, "
-            "or enter those days first."
+            "--yes will not close days unseen. Run again without --yes to confirm. "
+            "(Holes go in date order: entering a missing day by hand first would "
+            "close any earlier day listed above.)"
         )
 
 
