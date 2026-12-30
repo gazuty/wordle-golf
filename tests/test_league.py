@@ -1,0 +1,109 @@
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests.helpers import SCORE_OPTIONS, TempRepoTestCase, captured_output
+from wordle_golf import cli, daily, league
+
+
+class LoadLeagueTests(TempRepoTestCase):
+    def write(self, content):
+        text = content if isinstance(content, str) else json.dumps(content)
+        (self.paths.root / "league.json").write_text(text, encoding="utf-8")
+
+    def test_reads_players_in_order_and_the_tournament_name(self):
+        self.write({"tournament": " The Example Open ", "players": ["Zed", "Amy"]})
+        loaded = league.load_league(self.paths.root)
+        self.assertEqual(loaded.players, ("Zed", "Amy"))
+        self.assertEqual(loaded.tournament, "The Example Open")
+        self.assertEqual(loaded.paths.db_file, self.paths.root.resolve() / "data" / "scores.db")
+
+    def test_tournament_name_is_optional(self):
+        self.write({"players": ["Zed", "Amy"]})
+        self.assertEqual(league.load_league(self.paths.root).tournament, "Wordle Golf")
+
+    def test_the_shipped_example_is_valid(self):
+        example = Path(__file__).resolve().parents[1] / "league.example.json"
+        self.write(example.read_text(encoding="utf-8"))
+        self.assertEqual(len(league.load_league(self.paths.root).players), 4)
+
+    def test_missing_file_says_how_to_set_one_up(self):
+        with self.assertRaisesRegex(league.LeagueError, "league.example.json.*WORDLE_GOLF_DATA"):
+            league.load_league(self.paths.root)
+
+    def test_invalid_configurations_are_refused_with_the_reason(self):
+        cases = [
+            ("{not json", "not valid JSON"),
+            ([1, 2], "must contain a JSON object"),
+            ({"players": "Zed"}, "must be a list of names"),
+            ({"players": ["Zed", 3]}, "must be a list of names"),
+            ({"players": ["Zed"]}, "2 to 4 players"),
+            ({"players": ["A", "B", "C", "D", "E"]}, "2 to 4 players"),
+            ({"players": ["Zed", "Mary Ann"]}, "letters and digits"),
+            ({"players": ["Zed", "--x"]}, "letters and digits"),
+            ({"players": ["Zed", "Date"]}, "clashes with the --date option"),
+            ({"players": ["Zed", "zed"]}, "must be unique"),
+            ({"players": ["Zed", "Amy"], "tournament": ""}, "'tournament' must be"),
+            ({"players": ["Zed", "Amy"], "tournament": "Two\nlines"}, "'tournament' must be"),
+            ({"players": ["Zed", "Amy"], "tournament": "x" * 41}, "'tournament' must be"),
+            ({"players": ["Zed", "Bartholomew"]}, "1 to 10 letters"),
+        ]
+        for content, message in cases:
+            with self.subTest(message=message):
+                self.write(content)
+                with self.assertRaisesRegex(league.LeagueError, message):
+                    league.load_league(self.paths.root)
+
+
+class DataRootTests(unittest.TestCase):
+    def test_environment_variable_wins_and_expands_home(self):
+        self.assertEqual(
+            league.data_root({"WORDLE_GOLF_DATA": "~/somewhere"}), Path.home() / "somewhere"
+        )
+
+    def test_unknown_home_directory_is_a_league_error(self):
+        with self.assertRaisesRegex(league.LeagueError, "cannot be resolved"):
+            league.data_root({"WORDLE_GOLF_DATA": "~no-such-user-xyz/data"})
+
+    def test_default_is_a_sibling_of_the_code(self):
+        for environ in ({}, {"WORDLE_GOLF_DATA": "  "}):
+            root = league.data_root(environ)
+            self.assertEqual(root.name, "wordle-golf-data")
+            self.assertEqual(root.parent, league.REPO_ROOT.parent)
+
+
+class EntryPointTests(TempRepoTestCase):
+    """Both command lines find the league through the environment."""
+
+    def test_without_a_league_both_commands_stop_with_one_line(self):
+        environ = {"WORDLE_GOLF_DATA": str(self.paths.root)}
+        for main in (cli.main, daily.main):
+            with (
+                self.subTest(main=main.__module__),
+                mock.patch.dict("os.environ", environ),
+                self.assertRaises(SystemExit) as raised,
+            ):
+                main(["--leaderboard"])
+            self.assertRegex(str(raised.exception.code), r"^Error: No league.json in ")
+        self.assertEqual(list(self.paths.root.iterdir()), [])
+
+    def test_league_from_the_environment_defines_the_player_options(self):
+        (self.paths.root / "league.json").write_text(
+            json.dumps({"tournament": "Env Cup", "players": ["Zed", "Amy"]}), encoding="utf-8"
+        )
+        with mock.patch.dict("os.environ", {"WORDLE_GOLF_DATA": str(self.paths.root)}):
+            with captured_output() as (out, _):
+                status = cli.main(["--date", "2026-03-24", "--zed", "3", "--amy", "x"])
+            self.assertEqual(status, 0)
+            self.assertIn("ENV CUP - Hole 1/18", out.getvalue())
+            self.assertTrue((self.paths.root / "scorecards" / "2026-03-24.txt").is_file())
+
+            with captured_output() as (_, err), self.assertRaises(SystemExit) as raised:
+                cli.main(["--date", "2026-03-25", *SCORE_OPTIONS])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("unrecognized arguments", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

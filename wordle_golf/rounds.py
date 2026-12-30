@@ -1,0 +1,138 @@
+"""The operations the command line offers, each as one function.
+
+Order matters in ``add_daily_score``: everything is validated, then the
+database commit records the hole, and only then are the JSON exports and
+scorecards written. Those later files are all rebuilt from the database, so a
+failure after the commit loses nothing: it is reported as ``ArtifactError``
+and ``regenerate`` repairs it.
+"""
+
+from __future__ import annotations
+
+import random
+import sqlite3
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from wordle_golf import render, store
+from wordle_golf.commentary import generate_commentary
+from wordle_golf.league import League
+from wordle_golf.scoring import (
+    golf_score,
+    normalize_attempts,
+    parse_date,
+    today_string,
+)
+from wordle_golf.store import Hole
+
+
+class ArtifactError(RuntimeError):
+    """The hole is saved in the database, but an output file was not written."""
+
+
+@dataclass(frozen=True)
+class RoundSummary:
+    """Images written for one round."""
+
+    round_start: str
+    holes_played: int
+    images: tuple[Path, ...]
+
+
+def add_daily_score(
+    league: League,
+    date_value: str,
+    attempts: Mapping[str, object],
+    *,
+    rng: random.Random | None = None,
+    today: date | None = None,
+) -> Hole:
+    """Record one day's Wordle results as the next hole and write its scorecards."""
+    hole_date = parse_date(date_value)
+    if hole_date > today_string(today):
+        raise ValueError(f"{hole_date} is in the future.")
+    valid_attempts = normalize_attempts(attempts, league.players)
+    commentary = generate_commentary(
+        {player: golf_score(valid_attempts[player]) for player in league.players}, rng
+    )
+
+    with store.open_db(league.paths.db_file) as connection:
+        store.refuse_if_history_was_lost(connection, league.paths)
+        hole = store.record_hole(connection, hole_date, valid_attempts, commentary)
+        _write_artifacts(connection, league, hole)
+    return hole
+
+
+def regenerate(league: League, date_value: str) -> Hole:
+    """Rebuild the JSON exports and both scorecards for a recorded date."""
+    hole_date = parse_date(date_value)
+    with store.open_db(league.paths.db_file) as connection:
+        hole = store.load_hole(connection, league.players, hole_date)
+        if hole is None:
+            raise ValueError(f"No scores are recorded for {hole_date}.")
+        _write_artifacts(connection, league, hole)
+    return hole
+
+
+def _write_artifacts(connection: sqlite3.Connection, league: League, hole: Hole) -> None:
+    paths, tournament = league.paths, league.tournament
+    try:
+        store.write_exports(connection, paths, league.players)
+        store.write_text_atomic(
+            paths.scorecard_text(hole.date), render.daily_text_card(hole, tournament)
+        )
+        round_so_far = [
+            played
+            for played in store.load_round(connection, league.players, hole.round_start)
+            if played.number <= hole.number
+        ]
+        render.render_daily_png(hole, round_so_far, paths.scorecard_png(hole.date), tournament)
+    except OSError as exc:
+        raise ArtifactError(
+            f"Scores for {hole.date} are saved, but writing the scorecard files failed: {exc}. "
+            f"Fix the cause, then run: wordle-golf.py --regenerate {hole.date}"
+        ) from exc
+
+
+def current_round(league: League) -> store.RoundState:
+    with store.open_db(league.paths.db_file) as connection:
+        return store.current_round(connection, league.players)
+
+
+def read_scorecard(league: League, date_value: str) -> str:
+    """Return the saved text scorecard for a date."""
+    hole_date = parse_date(date_value)
+    path = league.paths.scorecard_text(hole_date)
+    if not path.is_file():
+        raise FileNotFoundError(f"No saved scorecard exists for {hole_date}.")
+    return path.read_text(encoding="utf-8")
+
+
+def write_round_summary(league: League, round_start: str | None = None) -> RoundSummary:
+    """Write one card per player and a leaderboard for a round.
+
+    ``round_start`` is the date of the round's first hole; None means the most
+    recent round, finished or not.
+    """
+    with store.open_db(league.paths.db_file) as connection:
+        start = parse_date(round_start) if round_start else store.latest_round_start(connection)
+        holes = store.load_round(connection, league.players, start) if start else []
+    if not start or not holes:
+        wanted = f"a round starting {start}" if start else "any round"
+        raise ValueError(f"No holes are recorded for {wanted}.")
+
+    directory = league.paths.scorecards_dir
+    images = [
+        render.render_player_card(
+            player, holes, render.player_card_path(directory, player, start), league.tournament
+        )
+        for player in league.players
+    ]
+    images.append(
+        render.render_leaderboard(
+            holes, render.leaderboard_path(directory, start), league.tournament
+        )
+    )
+    return RoundSummary(start, len(holes), tuple(images))

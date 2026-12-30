@@ -1,0 +1,235 @@
+"""Command line for recording scores and viewing results."""
+
+from __future__ import annotations
+
+import argparse
+import sqlite3
+import sys
+from collections.abc import Callable, Sequence
+
+from wordle_golf import rounds
+from wordle_golf.commentary import join_names
+from wordle_golf.league import League, load_league
+from wordle_golf.photos import PhotosImportError, import_to_photos
+from wordle_golf.render import daily_text_card
+from wordle_golf.scoring import (
+    HOLES_PER_ROUND,
+    format_relative_score,
+    parse_attempts,
+    parse_date,
+    standings,
+    today_string,
+)
+from wordle_golf.store import Hole
+
+_MEDAL_EMOJI = {1: "🥇", 2: "🥈", 3: "🥉"}
+
+# Errors that mean "the request could not be carried out", reported as one
+# line instead of a traceback. OSError and sqlite3.Error cover an unwritable
+# disk and a locked, corrupt or read-only database.
+USER_ERRORS = (ValueError, OSError, sqlite3.Error, rounds.ArtifactError, PhotosImportError)
+
+
+def argparse_type(parser: Callable[[str], object]) -> Callable[[str], object]:
+    """Adapt a validator that raises ValueError for use as an argparse type."""
+
+    def convert(value: str) -> object:
+        try:
+            return parser(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
+
+    return convert
+
+
+def player_flag(player: str) -> str:
+    return f"--{player.lower()}"
+
+
+def add_player_arguments(
+    parser: argparse.ArgumentParser, players: Sequence[str], *, required: bool
+) -> None:
+    """One attempts option per player, named after them in lower case."""
+    for player in players:
+        parser.add_argument(
+            player_flag(player),
+            dest=f"attempts_{player}",
+            type=argparse_type(parse_attempts),
+            required=required,
+            metavar="N",
+            help=f"{player}'s attempts (1-7 or X)",
+        )
+
+
+def attempts_from_args(args: argparse.Namespace, players: Sequence[str]) -> dict[str, int | None]:
+    return {player: getattr(args, f"attempts_{player}") for player in players}
+
+
+def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="wordle-golf.py", description="Wordle Golf scoring")
+    parser.add_argument(
+        "--date",
+        type=argparse_type(parse_date),
+        help="Score date, YYYY-MM-DD (default: today)",
+    )
+    add_player_arguments(parser, players, required=False)
+
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument(
+        "--leaderboard", "--show", action="store_true", help="Show the current leaderboard"
+    )
+    actions.add_argument(
+        "--scorecard",
+        type=argparse_type(parse_date),
+        metavar="DATE",
+        help="Print the saved scorecard for a date",
+    )
+    actions.add_argument(
+        "--regenerate",
+        type=argparse_type(parse_date),
+        metavar="DATE",
+        help="Rebuild the JSON exports and scorecard files for a recorded date",
+    )
+    actions.add_argument(
+        "--round-summary",
+        nargs="?",
+        const="",
+        type=argparse_type(lambda value: parse_date(value) if value else ""),
+        metavar="ROUND_START",
+        help="Write per-player cards and a leaderboard image for a round "
+        "(default: the most recent round)",
+    )
+    parser.add_argument(
+        "--photos",
+        action="store_true",
+        help="With --round-summary: also import the images into Apple Photos",
+    )
+    return parser
+
+
+def print_leaderboard(league: League) -> None:
+    state = rounds.current_round(league)
+    if state.holes_played == 0:
+        print("No active round.")
+        return
+    print(f"\n⛳ CURRENT STANDINGS - Hole {state.holes_played}/{HOLES_PER_ROUND}\n")
+    print(f"{'Player':<10} | Score")
+    print("-" * 25)
+    for _position, player, total in standings(state.totals):
+        print(f"{player:<10} | {format_relative_score(total)}")
+    print()
+
+
+def print_final_standings(hole: Hole) -> None:
+    """Announce the result of a completed round; joint winners are both named."""
+    ranked = standings(hole.totals)
+    print(f"\n🏆 {HOLES_PER_ROUND}-HOLE ROUND COMPLETE! 🏆\n")
+    print("Final Standings:")
+    print("-" * 30)
+    for position, player, total in ranked:
+        medal = _MEDAL_EMOJI.get(position, "  ")
+        print(f"{medal} {position}. {player:<10} {format_relative_score(total)}")
+    winners = [player for position, player, _total in ranked if position == 1]
+    if len(winners) == 1:
+        print(f"\n🎉 {winners[0]} wins the round!\n")
+    else:
+        print(f"\n🎉 {join_names(winners)} share the round!\n")
+
+
+def record_and_report(league: League, date_value: str, attempts: dict[str, int]) -> Hole:
+    """Record a hole and print its scorecard (and the result, on hole 18)."""
+    hole = rounds.add_daily_score(league, date_value, attempts)
+    print(daily_text_card(hole, league.tournament), end="")
+    if hole.completes_round:
+        print_final_standings(hole)
+    return hole
+
+
+def prompt_for_scores(
+    default_date: str | None, players: Sequence[str]
+) -> tuple[str, dict[str, int]]:
+    """Ask for the date and each player's attempts, re-asking on bad input."""
+    print("🏌️ Wordle Golf - Daily Score Entry\n")
+    fallback = default_date or today_string()
+    attempts: dict[str, int] = {}
+    try:
+        while True:
+            answer = input(f"Date (YYYY-MM-DD) [{fallback}]: ").strip()
+            try:
+                date_value = parse_date(answer or fallback)
+                break
+            except ValueError as exc:
+                print(exc)
+        for player in players:
+            while player not in attempts:
+                try:
+                    attempts[player] = parse_attempts(input(f"{player}'s attempts (1-7 or X): "))
+                except ValueError as exc:
+                    print(exc)
+    except EOFError as exc:
+        raise ValueError("Entry ended before every score was given; nothing was recorded.") from exc
+    return date_value, attempts
+
+
+def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: League) -> None:
+    attempts = attempts_from_args(args, league.players)
+    given = {player: value for player, value in attempts.items() if value is not None}
+    action_chosen = (
+        args.leaderboard
+        or args.scorecard is not None
+        or args.regenerate is not None
+        or args.round_summary is not None
+    )
+
+    if action_chosen and (given or args.date):
+        parser.error("--date and score options cannot be combined with another action.")
+    if args.photos and args.round_summary is None:
+        parser.error("--photos only applies to --round-summary.")
+
+    if args.leaderboard:
+        print_leaderboard(league)
+    elif args.scorecard is not None:
+        print(rounds.read_scorecard(league, args.scorecard), end="")
+    elif args.regenerate is not None:
+        hole = rounds.regenerate(league, args.regenerate)
+        print(f"Rebuilt the exports and scorecards for {hole.date}.")
+    elif args.round_summary is not None:
+        summary = rounds.write_round_summary(league, args.round_summary or None)
+        for image in summary.images:
+            print(f"Wrote {image}")
+        if args.photos:
+            import_to_photos(summary.images)
+            print(f"Imported {len(summary.images)} images into Apple Photos.")
+    elif given:
+        if len(given) != len(league.players):
+            parser.error("Provide scores for all players or omit them all for interactive mode.")
+        record_and_report(league, args.date or today_string(), given)
+    else:
+        record_and_report(league, *prompt_for_scores(args.date, league.players))
+
+
+def load_league_or_exit(league: League | None) -> League:
+    """The league to use; a missing or invalid configuration ends the run."""
+    if league is not None:
+        return league
+    try:
+        return load_league()
+    except USER_ERRORS as exc:
+        raise SystemExit(f"Error: {exc}") from exc
+
+
+def main(argv: Sequence[str] | None = None, league: League | None = None) -> int:
+    """Entry point. Returns the process exit status.
+
+    The player options depend on the league, so it is loaded before the
+    command line is parsed.
+    """
+    league = load_league_or_exit(league)
+    parser = build_parser(league.players)
+    args = parser.parse_args(argv)
+    try:
+        run(args, parser, league)
+    except USER_ERRORS as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0

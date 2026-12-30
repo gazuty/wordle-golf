@@ -1,0 +1,158 @@
+# ⛳ Wordle Golf
+
+[![CI](https://github.com/gazuty/wordle-golf/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/gazuty/wordle-golf/actions/workflows/ci.yml)
+
+Track a group's daily Wordle results as an 18-hole golf round.
+
+Each day is a hole. The command line records each player's score, keeps a running
+leaderboard, writes a text and a PNG scorecard, and starts a new round after
+hole 18.
+
+## Scoring
+
+| Attempts | Golf term | Score to par |
+|----------|-----------|--------------|
+| 1 | Ace | -3 |
+| 2 | Eagle | -2 |
+| 3 | Birdie | -1 |
+| 4 | Par | 0 |
+| 5 | Bogey | +1 |
+| 6 | Double Bogey | +2 |
+| X (or 7) | Failed hole | +3 |
+
+## Install
+
+Python 3.11 or newer. The only runtime dependency is Pillow, for the PNGs.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+The commands below use that environment's Python directly, so there is nothing
+to activate.
+
+## Set up a league
+
+This repository is code only. Player names, scores and scorecards are private
+and live in a separate data directory: `$WORDLE_GOLF_DATA` if set, otherwise
+`../wordle-golf-data` beside this checkout.
+
+```bash
+mkdir ../wordle-golf-data
+cp league.example.json ../wordle-golf-data/league.json   # then edit it
+```
+
+`daily-run.py` commits each day's files, so give the data directory a Git
+repository of its own (keep it private), or always pass `--skip-commit`:
+
+```bash
+cd ../wordle-golf-data
+git init
+printf 'scorecards/player_*.png\nscorecards/leaderboard_*.png\n' > .gitignore
+```
+
+`daily-run.py` refuses to record if the data directory sits inside some other
+repository, this one included, so scores cannot be committed to the wrong place.
+
+`league.json` names the competition and lists two to four players. Each player
+gets a command-line option named after them in lower case, so names are single
+words of letters and digits. The examples below use the players from
+`league.example.json`.
+
+
+## Common commands
+
+```bash
+# Record a day (the date defaults to today)
+.venv/bin/python wordle-golf.py --date 2026-03-25 --dmitri 4 --cara 3 --aj 5 --bo X
+
+# Record interactively
+.venv/bin/python wordle-golf.py
+
+# Current standings (--show is an alias)
+.venv/bin/python wordle-golf.py --leaderboard
+
+# Print a saved scorecard
+.venv/bin/python wordle-golf.py --scorecard 2026-03-25
+
+# Per-player cards and a leaderboard image for the latest round
+.venv/bin/python wordle-golf.py --round-summary
+
+# The whole daily routine: test, record yesterday, commit, push, add to Photos
+.venv/bin/python daily-run.py --dmitri 4 --cara 3 --aj 5 --bo X
+```
+
+[USAGE.md](USAGE.md) covers every option and what to do when a step fails.
+
+## Rules the tool enforces
+
+- A date can be entered once.
+- Dates must be entered in order, and not in the future. Hole numbers follow
+  entry order, so an out-of-order date would contradict the calendar.
+- Every player must have a score. A partial set of score options is an
+  error; it does not fall back to interactive entry.
+- Tied players share a position, and a tie for first is a shared win.
+
+## Where the data lives
+
+All of it is in the data directory, not in this repository.
+`data/scores.db` (SQLite) is the single source of truth. Everything else is
+rebuilt from it:
+
+| File | What it is |
+|------|------------|
+| `league.json` | The competition name and the players |
+| `data/scores.db` | Every hole, each player's attempts, score and running total |
+| `data/scores.json` | Export of the full history, easy to read in a diff |
+| `data/current.json` | Export of the round in progress |
+| `scorecards/YYYY-MM-DD.txt` / `.png` | The daily scorecards |
+| `scorecards/player_*.png`, `leaderboard_*.png` | Round summary images (rebuilt on demand) |
+
+A hole is saved to the database in one transaction before any other file is
+written. If a later file cannot be written, the tool says so and
+`.venv/bin/python wordle-golf.py --regenerate DATE` rebuilds it; the scores are never
+entered twice.
+
+Every scoring run changes files in the data directory. Do not record made-up
+scores there unless you want them in the history; to experiment, point
+`WORDLE_GOLF_DATA` at a scratch directory.
+
+## Development
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+scripts/ci.sh        # ruff format check, ruff lint, mypy (strict), unit tests
+```
+
+CI runs the same script on Python 3.11 to 3.14. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Layout
+
+```text
+wordle-golf.py          launcher for wordle_golf.cli
+daily-run.py            launcher for wordle_golf.daily
+wordle_golf/
+  league.py             who plays and where the data directory is
+  scoring.py            scoring table and input validation (no I/O)
+  store.py              SQLite history and the JSON exports
+  commentary.py         the one-line comment on each day
+  render.py             text card, daily PNG, round summary PNGs
+  rounds.py             record, regenerate and summarise (ties the above together)
+  photos.py             Apple Photos import (macOS)
+  cli.py                the wordle-golf.py command line
+  daily.py              the daily-run.py routine
+tests/                  unit, wiring and command-line tests
+scripts/ci.sh           the checks CI runs
+```
+
+## Known limits
+
+- Changing the players in `league.json` makes earlier history unreadable until
+  it is migrated; the tool reports this rather than guessing.
+- Two to four players: the image layouts have room for four rows.
+- Commentary is chosen at random from the lines that fit the day.
+- PNG text has no emoji: the fonts available to Pillow draw them as empty
+  boxes, so they are left out of images and kept in the text cards.
+- Apple Photos import works on macOS only.

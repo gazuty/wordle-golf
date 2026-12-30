@@ -1,0 +1,28 @@
+[project]
+name = "wordle-golf"
+version = "1.0.0"
+description = "Daily Wordle scoring as golf: 18-hole rounds, scorecards."
+readme = "README.md"
+requires-python = ">=3.11"
+# Runtime dependencies live in requirements.txt (this is a set of scripts, not
+# an installable distribution).
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "PTH", "RET", "S", "PL", "RUF"]
+ignore = [
+    "PLR2004", # pixel positions and score thresholds read better inline
+    "PLR0913", # argument counts are judged in review
+    "S607",    # git is found on PATH on purpose
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S311", "S603"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["wordle_golf", "wordle-golf.py", "daily-run.py"]
