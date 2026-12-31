@@ -134,6 +134,12 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         help="Post the saved scorecard image for a date in the league's Slack channel",
     )
     parser.add_argument(
+        "--again",
+        action="store_true",
+        help="With --post: post even though an earlier attempt was begun, after you have "
+        "looked and the scorecard is not in the channel",
+    )
+    parser.add_argument(
         "--yes",
         action="store_true",
         help="With --paste or --slack: record without asking for confirmation",
@@ -440,6 +446,8 @@ def check_arguments(
         parser.error("--date and score options cannot be combined with another action.")
     if args.photos and args.round_summary is None:
         parser.error("--photos only applies to --round-summary.")
+    if args.again and args.post is None:
+        parser.error("--again only applies to --post.")
     check_paste_arguments(args, parser)
 
 
@@ -457,6 +465,16 @@ def run_slack(league: League, *, assume_yes: bool) -> None:
     _, stopped = record_from_slack(league, assume_yes=assume_yes)
     if stopped is not None:
         raise ValueError(needs_attention(stopped))
+
+
+def post_outcome(day: str, *, posted: bool) -> str:
+    """What ``rounds.post_scorecard_to_slack`` did, in a line."""
+    if posted:
+        return f"Posted the scorecard for {day} in the Slack channel."
+    return (
+        f"The scorecard for {day} is already in the Slack channel: not posted again. "
+        f"To replace it, delete that message in Slack, then: --post {day} --again"
+    )
 
 
 def run_round_summary(league: League, round_start: str | None, *, photos: bool) -> None:
@@ -480,8 +498,8 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: Leagu
         if holes:
             copy_scorecard_for_pasting(league, holes[-1].date)
     elif args.post is not None:
-        rounds.post_scorecard_to_slack(league, args.post)
-        print(f"Posted the scorecard for {args.post} in the Slack channel.")
+        posted = rounds.post_scorecard_to_slack(league, args.post, again=args.again)
+        print(post_outcome(args.post, posted=posted))
     elif args.leaderboard:
         print_leaderboard(league)
     elif args.scorecard is not None:

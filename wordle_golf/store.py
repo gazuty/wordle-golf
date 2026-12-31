@@ -76,6 +76,10 @@ class Paths:
     def scorecard_png(self, date: str) -> Path:
         return self.scorecards_dir / f"{date}.png"
 
+    def slack_post_record(self, date: str) -> Path:
+        """The note that posting this date's scorecard in Slack was begun."""
+        return self.data_dir / "slack-posts" / date
+
 
 @dataclass(frozen=True)
 class Hole:

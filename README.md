@@ -49,7 +49,7 @@ repository of its own (keep it private), or always pass `--skip-commit`:
 ```bash
 cd ../wordle-golf-data
 git init
-printf 'scorecards/player_*.png\nscorecards/leaderboard_*.png\n' > .gitignore
+printf 'scorecards/player_*.png\nscorecards/leaderboard_*.png\ndata/slack-posts/\n' > .gitignore
 ```
 
 `daily-run.py` refuses to record if the data directory sits inside some other
@@ -118,6 +118,7 @@ rebuilt from it:
 | `data/scores.db` | Every hole, each player's attempts, score and running total |
 | `data/scores.json` | Export of the full history, easy to read in a diff |
 | `data/current.json` | Export of the round in progress |
+| `data/slack-posts/` | Notes of scorecard posts begun, per computer and not committed (see USAGE.md) |
 | `scorecards/YYYY-MM-DD.txt` / `.png` | The daily scorecards |
 | `scorecards/player_*.png`, `leaderboard_*.png` | Round summary images (rebuilt on demand) |
 

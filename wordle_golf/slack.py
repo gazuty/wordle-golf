@@ -65,6 +65,25 @@ _SERVER_FAILURES = frozenset(
     {"internal_error", "fatal_error", "service_unavailable", "request_timeout"}
 )
 
+# Refusals of the request that makes a post visible which are known to mean
+# that nothing was posted. Any other answer, a code this tool has not met
+# included, leaves it unknown: a wrong "nothing was posted" invites a second copy.
+_NOTHING_POSTED = frozenset(
+    {
+        "invalid_auth",
+        "not_authed",
+        "token_revoked",
+        "token_expired",
+        "account_inactive",
+        "missing_scope",
+        "no_permission",
+        "channel_not_found",
+        "not_in_channel",
+        "is_archived",
+        "ratelimited",
+    }
+)
+
 Opener = Callable[..., Any]
 
 
@@ -75,8 +94,16 @@ class SlackError(RuntimeError):
     """
 
 
+class PostUncertain(SlackError):
+    """The request that makes a post visible got no clear answer: it may have been posted."""
+
+
 class SlackRefusal(SlackError):
-    """Slack answered, and the answer was no: the request had no effect."""
+    """Slack answered, and the answer was no. ``code`` is Slack's name for the reason."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -86,6 +113,8 @@ class Message:
     posted: datetime  # local time
     # An image, file or forwarded message came with it: content this tool cannot read.
     has_media: bool = False
+    # The days whose scorecards, as this tool posts them, are in the message.
+    scorecards: tuple[str, ...] = ()
 
 
 _READ_SCOPE = "channels:history (or groups:history for a private channel)"
@@ -94,7 +123,7 @@ _POST_SCOPE = "files:write (add it to the app, then install the app again)"
 # The file name of a scorecard this tool posted. A message made only of such
 # files is the tool's own post, not something a player posted in place of a
 # result.
-_OWN_FILE = re.compile(r"wordle-golf-scorecard-\d{4}-\d{2}-\d{2}\.png")
+_OWN_FILE = re.compile(r"wordle-golf-scorecard-(\d{4}-\d{2}-\d{2})\.png")
 
 
 def scorecard_file_name(day: str) -> str:
@@ -211,14 +240,18 @@ def _message(raw: object) -> Message | None:
         raise SlackError("Slack sent a message without a readable time.") from exc
     # A scorecard this tool posted is not a player's unreadable result. Only
     # the file is discounted: whatever the message says is still read.
-    has_media = any(not _is_own_scorecard(file) for file in raw.get("files") or []) or any(
+    days = [_own_scorecard_day(file) for file in raw.get("files") or []]
+    has_media = any(day is None for day in days) or any(
         not _is_link_preview(attachment) for attachment in raw.get("attachments") or []
     )
-    return Message(raw["user"], str(raw.get("text") or ""), posted, has_media)
+    scorecards = tuple(day for day in days if day is not None)
+    return Message(raw["user"], str(raw.get("text") or ""), posted, has_media, scorecards)
 
 
-def _is_own_scorecard(file: object) -> bool:
-    return isinstance(file, dict) and bool(_OWN_FILE.fullmatch(str(file.get("name") or "")))
+def _own_scorecard_day(file: object) -> str | None:
+    """The day of a scorecard this tool posted, from its file name; None for any other file."""
+    named = _OWN_FILE.fullmatch(str(file.get("name") or "")) if isinstance(file, dict) else None
+    return named.group(1) if named else None
 
 
 def _is_link_preview(attachment: object) -> bool:
@@ -249,7 +282,7 @@ def post_scorecard(
     bytes, then say where it is to appear. Until the third succeeds nothing
     is visible in the channel, so a failure before it, or its refusal, is
     reported as nothing posted. Only a third request that got no clear answer
-    leaves it unknown.
+    leaves it unknown, and that alone raises ``PostUncertain``.
     """
     try:
         content = image.read_bytes()
@@ -260,7 +293,7 @@ def post_scorecard(
     try:
         file_id = _upload(token, scorecard_file_name(day), content, opener, sleep)
     except SlackError as exc:
-        raise type(exc)(f"{exc} Nothing was posted.") from exc
+        raise SlackError(f"{exc} Nothing was posted.") from exc
     completion = {
         "files": json.dumps([{"id": file_id, "title": comment}]),
         "channel_id": channel,
@@ -268,12 +301,12 @@ def post_scorecard(
     }
     try:
         _call(token, COMPLETE_UPLOAD_URL, completion, opener, sleep, scope=_POST_SCOPE)
-    except SlackRefusal as exc:
-        raise SlackRefusal(f"{exc} Nothing was posted.") from exc
     except SlackError as exc:
-        raise SlackError(
-            f"{exc} The scorecard for {day} may or may not have been posted: "
-            "look in the channel before posting it again."
+        if isinstance(exc, SlackRefusal) and exc.code in _NOTHING_POSTED:
+            raise SlackRefusal(f"{exc} Nothing was posted.", exc.code) from exc
+        raise PostUncertain(
+            f"{exc} The scorecard for {day} may or may not have been posted. Slack can "
+            "take a few minutes to show a post: wait, then look in the channel."
         ) from exc
 
 
@@ -342,7 +375,7 @@ def _call(
         # Slack's own failure: part of the request may have taken effect.
         raise SlackError(f"Slack failed while handling the request ({error}).")
     hint = _HINTS.get(error, "").format(scope=scope)
-    raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip())
+    raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip(), error)
 
 
 def _send(request: urllib.request.Request, opener: Opener, sleep: Callable[[float], None]) -> bytes:
