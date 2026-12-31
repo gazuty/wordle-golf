@@ -375,7 +375,10 @@ _PASTE_ADVICE = (
     "If the name shown in the chat differs from the player's name, add it under "
     "'chat_names' in league.json. Or enter that day by hand."
 )
-_SLACK_ADVICE = "cannot be scored from the channel's posts. Enter that day by hand."
+_SLACK_ADVICE = (
+    "cannot be scored from the channel's posts. Enter that day by hand or, if nobody "
+    "played it, add it to 'skip_dates' in the slack section of league.json."
+)
 
 
 def refuse_unsafe_plan(plan: shares.Plan, *, refuse_gaps: bool, advice: str) -> None:

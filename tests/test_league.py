@@ -37,6 +37,11 @@ class LoadLeagueTests(TempRepoTestCase):
         self.assertEqual(source.channel, "C0123456789")
         self.assertEqual(source.users, (("W0000000001", "Zed"), ("U0000000002", "Amy")))
         self.assertEqual(source.start_date, "2027-01-01")
+        self.assertEqual(source.skip_dates, ())
+        self.write(slack(skip_dates=["2027-01-09", "2027-01-05", "2027-01-09"]))
+        self.assertEqual(
+            league.load_league(self.paths.root).slack.skip_dates, ("2027-01-05", "2027-01-09")
+        )
 
     def test_grace_period_and_chat_names(self):
         self.write({"players": ["Zed", "Amy"]})
@@ -103,6 +108,8 @@ class LoadLeagueTests(TempRepoTestCase):
             (slack(start_date="1 Jan 2027"), "'slack.start_date' must be a date"),
             (slack(start_date="2027-1-1"), "'slack.start_date' must be a date"),
             (slack(start_date=None), "'slack.start_date' must be a date"),
+            (slack(skip_dates="2027-01-05"), "'slack.skip_dates' must be a list of dates"),
+            (slack(skip_dates=["5 Jan"]), "'slack.skip_dates' must be a list of dates"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Bob": ["B"]}}, "who is not a player"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": "A"}}, "must be a list of names"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": [""]}}, "must be a list of names"),

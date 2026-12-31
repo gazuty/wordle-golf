@@ -147,6 +147,8 @@ by anyone outside the league is ignored.
    - `users`: every player's Slack user ID (a profile's "Copy member ID");
    - `start_date`: the first puzzle day to collect. Older posts are ignored,
      so the first run does not turn months of history into holes.
+   - `skip_dates` (optional): days to leave out for good, whatever was
+     posted then. Use it for a stopped day that nobody actually played.
 
 ### Using it
 
@@ -167,7 +169,7 @@ described under "Recording from a chat", with these differences:
   grid in it that cannot be read as a result, and a player's image or
   forwarded message, which may be a screenshot of one. Such a post counts
   towards the day it was posted, and the day before too while that day's
-  cutoff had not passed. If any player has no result for a day with such a
+  cutoff had not passed, except a day the same message gives a result for. If any player has no result for a day with such a
   post, the day is stopped for you to enter by hand instead of scoring them X.
 - Slack's preview of a link is not treated as an image.
 - A free Slack workspace hides older history. If part of the period to read

@@ -252,52 +252,76 @@ def results_from_messages(
     A message from anyone else is ignored: its author is known, and is not in
     the league. Only the game's own share line is scored. Anything else of a
     player's that may be a result is reported, never scored and never
-    ignored, so that its day is stopped rather than its author scored X:
-
-    - a line that reads like a result ("wordle #2020: 4/6"), filed under its
-      puzzle's day;
-    - a message with a score or a Wordle grid in it but nothing readable as a
-      result, or with an image or forwarded message (perhaps a screenshot).
-      Its puzzle is unknown, so it is filed under the day it was posted, and
-      under the day before as well while that day was still open.
+    ignored, so that its day is stopped rather than its author scored X.
     """
     found: dict[shares.Share, None] = {}
     unscored: list[shares.Unattributed] = []
     for message in messages:
         player = users.get(message.user)
-        if player is None:
-            continue
-        scored: dict[shares.Share, None] = {}
-        near_misses: list[shares.Unattributed] = []
-        for raw_line in message.text.splitlines():
-            shares.collect_result(raw_line.strip(), player, scored, near_misses)
-        found.update(scored)
-        unscored.extend(
-            shares.Unattributed(f"{player} wrote: {result.line}", result.date)
-            for result in near_misses
-        )
-        if scored or near_misses:
-            continue
-        if message.has_media:
-            what = "posted an image or forwarded message"
-        elif _SCORE_OR_GRID.search(message.text):
-            what = "posted something that may be a result"
-        else:
-            continue
-        unscored.extend(
-            shares.Unattributed(f"{player} {what} at {message.posted:%H:%M}", day)
-            for day in _days_it_may_be_for(message.posted, grace_hours)
-        )
+        if player is not None:
+            _read_message(message, player, grace_hours, found, unscored)
     return shares.ParsedText(tuple(found), tuple(unscored))
 
 
-# A score ("4/6", "X / 6") or a row of a Wordle grid: five squares, as emoji or
-# as the names Slack returns. Connections rows have four, in other colours.
-_WORDLE_SQUARE = (
-    r"(?::(?:black|white)_large_square:|:large_(?:yellow|green)_square:"
-    r"|[\u2b1b\u2b1c\U0001f7e8\U0001f7e9]\ufe0f?)"
+def _read_message(
+    message: Message,
+    player: str,
+    grace_hours: float,
+    found: dict[shares.Share, None],
+    unscored: list[shares.Unattributed],
+) -> None:
+    """Add one player's message to the results found and the posts left unscored.
+
+    Lines that read like a result ("wordle #2020: 4/6") are filed under their
+    puzzle's day. What is left may still be a result of unknown puzzle: an
+    image or forwarded message (perhaps a screenshot), a score among the other
+    lines, a grid with no result line, or a result-like line whose puzzle
+    number cannot be right. That is filed under every day the post may be
+    for, except the days the message's own result lines already account for.
+    """
+    scored: dict[shares.Share, None] = {}
+    near_misses: list[shares.Unattributed] = []
+    other_lines: list[str] = []
+    for raw_line in message.text.splitlines():
+        before = len(scored) + len(near_misses)
+        shares.collect_result(raw_line.strip(), player, scored, near_misses)
+        if len(scored) + len(near_misses) == before:
+            other_lines.append(raw_line)
+    found.update(scored)
+    unscored.extend(
+        shares.Unattributed(f"{player} wrote: {result.line}", result.date) for result in near_misses
+    )
+
+    may_be_for = _days_it_may_be_for(message.posted, grace_hours)
+    has_result_line = bool(scored or near_misses)
+    if message.has_media:
+        what = "posted an image or forwarded message"
+    elif (
+        any(_SCORE.search(line) for line in other_lines)
+        # A grid under a result line is that result's own grid.
+        or (not has_result_line and any(_GRID_ROW.search(line) for line in other_lines))
+        or any(result.date not in may_be_for for result in near_misses)
+    ):
+        what = "posted something that may be a result"
+    else:
+        return
+    accounted_for = {share.date for share in scored} | {result.date for result in near_misses}
+    unscored.extend(
+        shares.Unattributed(f"{player} {what} at {message.posted:%H:%M}", day)
+        for day in may_be_for
+        if day not in accounted_for
+    )
+
+
+# A score: "4/6", "X / 6", "_4/6_" (Slack's italics).
+_SCORE = re.compile(r"(?<![A-Za-z0-9/])[1-6xX]\s*/\s*6(?![A-Za-z0-9/])")
+# A row of a Wordle grid: five squares on one line, as emoji or as the names
+# Slack returns, in the normal or the high-contrast colours. Other games use
+# the same squares but not five to a row (Connections has four).
+_GRID_ROW = re.compile(
+    r"(?:(?::(?:black|white)_large_square:|:large_(?:yellow|green|orange|blue)_square:"
+    r"|[\u2b1b\u2b1c\U0001f7e6-\U0001f7e9]\ufe0f?)[ \t]*){5}"
 )
-_SCORE_OR_GRID = re.compile(rf"(?<![\w/])[1-6xX]\s*/\s*6(?![\w/])|(?:{_WORDLE_SQUARE}\s*){{5}}")
 
 
 def _days_it_may_be_for(posted: datetime, grace_hours: float) -> list[str]:

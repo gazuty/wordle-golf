@@ -338,8 +338,8 @@ class ResultsFromMessagesTests(unittest.TestCase):
             # 08:05: the day before is still open (its cutoff is noon), so it may be for either.
             said("Bo", "", media=True),
             said("Cara", "look at this", media=True, posted=afternoon),
-            # Media beside a result the text already gives adds nothing, even
-            # when that result was seen before.
+            # A result in the text accounts for its own day only, whether or
+            # not that result was seen before.
             said("Aj", "Wordle 2,020 3/6"),
             said("Aj", "Wordle 2,020 3/6", media=True),
             said("Dmitri", "wordle 2020 4/6", media=True),
@@ -352,7 +352,10 @@ class ResultsFromMessagesTests(unittest.TestCase):
                 Unattributed(f"Bo {image} at 08:05", "2026-12-29"),
                 Unattributed(f"Bo {image} at 08:05", DAY),
                 Unattributed(f"Cara {image} at 13:30", "2026-12-31"),
+                # The text accounts for the 30th; the picture may be the 29th's result.
+                Unattributed(f"Aj {image} at 08:05", "2026-12-29"),
                 Unattributed("Dmitri wrote: wordle 2020 4/6", DAY),
+                Unattributed(f"Dmitri {image} at 08:05", "2026-12-29"),
             ),
         )
         # With no grace period the day before closed at midnight.
@@ -369,6 +372,10 @@ class ResultsFromMessagesTests(unittest.TestCase):
             "got it, x / 6 :(",
             grid,
             "⬛⬛🟨🟩🟩\n🟩🟩🟩🟩🟩",
+            "got it in four, _4/6_",  # Slack's italics
+            # The high-contrast colours.
+            "in four\n" + ":large_blue_square:" * 2 + ":large_orange_square:" * 3,
+            "🟦⬛🟧🟧🟧",
         ):
             with self.subTest(text=text):
                 parsed = slack.results_from_messages([said("Bo", text, posted=evening)], USERS, 12)
@@ -378,17 +385,53 @@ class ResultsFromMessagesTests(unittest.TestCase):
                     (Unattributed("Bo posted something that may be a result at 19:00", DAY),),
                 )
 
+    def test_a_result_line_accounts_for_its_own_day_and_no_other(self):
+        evening = datetime(2026, 12, 30, 19, 0)
+        maybe = "Bo posted something that may be a result at 19:00"
+        for text, media, expected in (
+            # Catching up on yesterday in words, with today's as a screenshot.
+            (
+                "Wordle 2,019 3/6",
+                True,
+                [("Bo posted an image or forwarded message at 19:00", DAY)],
+            ),
+            ("Wordle 2,019 3/6\ntoday's was 4/6", False, [(maybe, DAY)]),
+            # Talking about someone else's result, with a score of one's own.
+            (
+                "Aj got Wordle 2,019 2/6 yesterday\nmine: 3/6",
+                False,
+                [("Bo wrote: Aj got Wordle 2,019 2/6 yesterday", "2026-12-29"), (maybe, DAY)],
+            ),
+            # A mistyped puzzle number points at a day long gone: it may be today's.
+            (
+                "wordle 220: 4/6",
+                False,
+                [("Bo wrote: wordle 220: 4/6", "2022-01-25"), (maybe, DAY)],
+            ),
+        ):
+            with self.subTest(text=text):
+                message = said("Bo", text, media=media, posted=evening)
+                parsed = slack.results_from_messages([message], USERS, 12)
+                found = [(result.line, result.date) for result in parsed.unattributed]
+                self.assertEqual(found, expected)
+
     def test_other_games_and_ordinary_talk_are_not_mistaken_for_results(self):
-        connections = ":large_purple_square:" * 4 + "\n" + ":large_yellow_square:" * 4
+        # Yellow and green are Wordle's colours too: only five on one line is a Wordle row.
+        connections = "\n".join(
+            f":large_{colour}_square:" * 4 for colour in ("yellow", "green", "blue", "purple")
+        )
         for text in (
             f"Connections\nPuzzle #1298\n{connections}",
+            "Connections\nPuzzle #1298\n🟨🟨🟨🟨\n🟩🟩🟩🟩\n🟦🟦🟦🟦\n🟪🟪🟪🟪",
+            # A share's own grid is part of that share.
+            f"Wordle 2,020 4/6\n\n{GRID}\n:large_green_square::large_green_square:",
             "that wordle was hard",
             "back at 4/60 or 14/6, call 1/6/2027",
             "https://example.org/4/6/",
         ):
             with self.subTest(text=text):
                 parsed = slack.results_from_messages([said("Bo", text)], USERS, 12)
-                self.assertEqual((parsed.shares, parsed.unattributed), ((), ()))
+                self.assertEqual(parsed.unattributed, ())
 
 
 class SlackTestCase(PasteTestCase):
@@ -498,7 +541,8 @@ class CliSlackTests(SlackTestCase):
         self.assertEqual(status, 1)
         self.assertIn("Seen but not scored: Bo wrote: Finally! Wordle 2,020 4/6 (2026-12-30)", out)
         self.assertIn("STOPPED at 2026-12-30: a post that may be a result could not be scored", out)
-        self.assertIn("cannot be scored from the channel's posts. Enter that day by hand.", err)
+        self.assertIn("cannot be scored from the channel's posts. Enter that day by hand or", err)
+        self.assertIn("'skip_dates'", err)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
     def test_a_day_nobody_posted_is_passed_over_once_its_cutoff_has_gone(self):
@@ -534,6 +578,18 @@ class CliSlackTests(SlackTestCase):
         self.assertEqual(status, 1)
         self.assertIn("Seen but not scored: Bo posted an image or forwarded message", out)
         self.assertEqual(rounds.recorded_dates(self.league), [])
+
+    def test_a_skipped_date_is_left_out_whatever_was_posted(self):
+        # Nobody played on the 30th; a holiday photo would otherwise stop it for good.
+        source = SlackSource(CHANNEL, self.league.slack.users, self.START, (DAY,))
+        self.league = League(self.paths, PLAYERS, TOURNAMENT, slack=source)
+        self.messages = [said("Bo", "", media=True, posted=datetime(2026, 12, 30, 15, 0))]
+        self.messages += [share(player, 2021, 3) for player in PLAYERS]
+        self.at("2027-01-05T09:00")
+        status, out, _ = self.slack("--yes")
+        self.assertEqual(status, 0)
+        self.assertNotIn("STOPPED", out)
+        self.assertEqual(rounds.recorded_dates(self.league), ["2026-12-31"])
 
     def test_the_cutoff_is_judged_by_the_clock_before_the_channel_was_read(self):
         # Slack answers slowly and noon passes meanwhile. Bo may have posted

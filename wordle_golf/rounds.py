@@ -143,9 +143,13 @@ def plan_from_slack(
     now = now or datetime.now()  # puzzle days follow the local clock
     messages = (fetch or slack.fetch_messages)(slack.read_token(), source.channel, oldest)
     found = slack.results_from_messages(messages, dict(source.users), league.grace_hours)
+
+    def collected(day: str) -> bool:
+        return day >= source.start_date and day not in source.skip_dates
+
     parsed = shares.ParsedText(
-        tuple(share for share in found.shares if share.date >= source.start_date),
-        tuple(result for result in found.unattributed if result.date >= source.start_date),
+        tuple(share for share in found.shares if collected(share.date)),
+        tuple(result for result in found.unattributed if collected(result.date)),
     )
     plan = shares.plan_days(
         parsed.shares,

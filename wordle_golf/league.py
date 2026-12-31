@@ -67,6 +67,8 @@ class SlackSource:
     # The first puzzle day to collect (YYYY-MM-DD). Without it, the first run
     # would turn months of old posts into holes.
     start_date: str
+    # Days to leave out for good: nobody played, whatever was posted then.
+    skip_dates: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,7 +159,13 @@ def validate_slack(value: object, players: Sequence[str], source: Path) -> Slack
         raise LeagueError(f"{source}: 'slack.users' gives two players the same user ID.")
     if not isinstance(start, str) or not _is_iso_date(start):
         raise LeagueError(f"{source}: 'slack.start_date' must be a date, YYYY-MM-DD.")
-    return SlackSource(channel, tuple((users[player], player) for player in players), start)
+    skipped = value.get("skip_dates", [])
+    if not isinstance(skipped, list) or not all(
+        isinstance(day, str) and _is_iso_date(day) for day in skipped
+    ):
+        raise LeagueError(f"{source}: 'slack.skip_dates' must be a list of dates, YYYY-MM-DD.")
+    pairs = tuple((users[player], player) for player in players)
+    return SlackSource(channel, pairs, start, tuple(sorted(set(skipped))))
 
 
 def _is_iso_date(value: str) -> bool:
