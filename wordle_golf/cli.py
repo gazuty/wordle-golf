@@ -294,17 +294,20 @@ def record_from_slack(
     assume_yes: bool,
     planned: list[str] | None = None,
     reached: list[str] | None = None,
-) -> list[Hole]:
+) -> tuple[list[Hole], shares.Stopped | None]:
     """Read the league's Slack channel, show what is ready, confirm, then record it.
 
-    ``planned`` and ``reached`` are as for ``record_from_chat``.
+    Returns the holes recorded and, when the plan stopped at a day that needs
+    entering by hand, that stop: a run nobody watches must end as a failure
+    then, even though the days before it were recorded. ``planned`` and
+    ``reached`` are as for ``record_from_chat``.
     """
     parsed, plan = rounds.plan_from_slack(league)
     # The whole channel since the last hole was read, so a day with no
     # results is a day nobody posted, not a day left out: it is passed over
     # (and still shown in the preview) even with --yes.
     refuse = functools.partial(refuse_unsafe_plan, refuse_gaps=False, advice=_SLACK_ADVICE)
-    return record_plan(
+    holes = record_plan(
         league,
         parsed,
         plan,
@@ -312,6 +315,15 @@ def record_from_slack(
         assume_yes=assume_yes,
         planned=planned,
         reached=reached,
+    )
+    return holes, plan.stopped
+
+
+def needs_attention(stopped: shares.Stopped) -> str:
+    """The closing line of a run that could not score a day."""
+    return (
+        f"{stopped.date} was not recorded and needs entering by hand: {stopped.reason} "
+        "Later days wait until then."
     )
 
 
@@ -430,13 +442,20 @@ def check_paste_arguments(args: argparse.Namespace, parser: argparse.ArgumentPar
         parser.error("--paste - reads standard input and cannot ask for confirmation: add --yes.")
 
 
+def run_slack(league: League, *, assume_yes: bool) -> None:
+    """Record from Slack; a day left for hand entry ends the command as a failure."""
+    _, stopped = record_from_slack(league, assume_yes=assume_yes)
+    if stopped is not None:
+        raise ValueError(needs_attention(stopped))
+
+
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: League) -> None:
     attempts = attempts_from_args(args, league.players)
     given = {player: value for player, value in attempts.items() if value is not None}
     check_arguments(args, parser, given)
 
     if args.slack:
-        record_from_slack(league, assume_yes=args.yes)
+        run_slack(league, assume_yes=args.yes)
     elif args.paste is not None:
         holes = record_from_chat(league, args.paste, assume_yes=args.yes)
         if holes:

@@ -149,6 +149,7 @@ def plan_from_slack(
         league.players,
         recorded_dates=set(recorded),
         unattributed=parsed.unattributed,
+        complete_from=source.start_date,
         now=now or datetime.now(),  # puzzle days follow the local clock
         grace_hours=league.grace_hours,
     )

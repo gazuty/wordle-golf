@@ -265,6 +265,7 @@ def plan_days(
     now: datetime,
     grace_hours: float,
     unattributed: Sequence[Unattributed] = (),
+    complete_from: str | None = None,
 ) -> Plan:
     """Decide which days can be recorded now, oldest first.
 
@@ -278,6 +279,11 @@ def plan_days(
     but it is listed (in ``skipped`` before a planned day, in
     ``Stopped.closes`` before a stopped one), because the text may simply not
     have included it and recording a later day closes it for good.
+
+    ``complete_from`` says the source holds every post from that date on (a
+    channel's history, not a selection of messages). Then a day with no posts
+    is known to be empty, so it waits for its cutoff like any other day
+    instead of being closed early by a later day that happens to be complete.
     """
     by_day: dict[str, dict[str, set[int]]] = {}
     for share in shares:
@@ -294,6 +300,13 @@ def plan_days(
         for day in set(by_day) | unknown
         if day not in recorded_dates and (latest is None or day > latest) and day <= today
     )
+    # The date before the first one that can still be recorded.
+    floor = latest
+    if complete_from is not None:
+        before_start = _shift(complete_from, -1)
+        floor = before_start if latest is None else max(latest, before_start)
+        if open_days:
+            open_days = [*_gaps(floor, open_days[-1]), open_days[-1]]
 
     days: list[DayPlan] = []
     waiting: Waiting | None = None
@@ -305,10 +318,12 @@ def plan_days(
         if absent and now < cutoff:
             waiting = Waiting(day, absent, cutoff)
             break
+        if not posted and day not in unknown:
+            continue  # nobody posted by the cutoff: not a hole
         reason = _unsafe_to_score(posted, absent, has_unknown=day in unknown)
         if reason is not None:
             planned = [ready.date for ready in days]
-            stopped = Stopped(day, reason, _gaps(planned[-1] if planned else latest, day))
+            stopped = Stopped(day, reason, _gaps(planned[-1] if planned else floor, day))
             break
         attempts = {
             player: next(iter(posted[player])) if player in posted else FAILED_ATTEMPTS
@@ -323,7 +338,7 @@ def plan_days(
         tuple(already),
         tuple(too_late),
         tuple(future),
-        _skipped_dates(latest, [day.date for day in days]),
+        _skipped_dates(floor, [day.date for day in days]),
     )
 
 
@@ -350,6 +365,10 @@ def _skipped_dates(latest: str | None, planned: Sequence[str]) -> tuple[str, ...
     if not planned:
         return ()
     return tuple(day for day in _gaps(latest or planned[0], planned[-1]) if day not in planned)
+
+
+def _shift(day: str, days: int) -> str:
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
 
 
 def _gaps(after: str | None, before: str) -> tuple[str, ...]:

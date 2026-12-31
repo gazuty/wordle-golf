@@ -125,7 +125,6 @@ by anyone outside the league is ignored.
        user:
          - channels:history
          - groups:history
-         - users:read
    settings:
      org_deploy_enabled: false
      socket_mode_enabled: false
@@ -164,18 +163,25 @@ described under "Recording from a chat", with these differences:
   recorded and the error says why.
 - A player's post that reads like a result without being the game's own
   share line ("Finally! Wordle 2,020 4/6") is listed as `Seen but not
-  scored: NAME wrote: ...`. If that player would otherwise be scored X, the
-  day is stopped for you to enter by hand.
-- A day nobody posted for is passed over even with `--yes`, because the whole
-  channel was read. It is still shown in the preview.
+  scored: NAME wrote: ...`. So is a player's image or forwarded message with
+  no result in its text, which may be a screenshot of one; it counts towards
+  the day it was posted. If any player has no post for that day, the day is
+  stopped for you to enter by hand instead of scoring them X.
+- A share line is credited to whoever posted it. A player who posts someone
+  else's share line, alone on its line, is credited with it.
+- A day nobody posted for is passed over once its cutoff has gone, even with
+  `--yes`, because the whole channel was read. It is still shown in the
+  preview. Until its cutoff it waits like any other day.
 - A player who never posts is scored X every day once the cutoff passes. Take
   them out of `players` (see "Known limits" in the README first) if they
   are not playing.
 - Only top-level posts are seen; a result posted as a reply in a thread is not.
 
 Run on a schedule, `daily-run.py --slack --yes` exits 0 when it recorded the
-ready days or there was nothing ready, and 1 when something needs you (the
-channel could not be read, or a day was stopped).
+ready days or there was nothing ready, and 1 when something needs you: the
+channel or the Keychain could not be read, or a day was stopped. Ready days
+before a stopped day are still recorded, committed and pushed first; the run
+then ends with `Error: DATE was not recorded and needs entering by hand`.
 
 ## Viewing
 
@@ -247,7 +253,7 @@ duplicate.
 
 | NOT done | Finish with |
 |----------|-------------|
-| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text: recorded days are left alone |
+| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text (or `--slack` again): recorded days are left alone |
 | scorecard files written for DATE | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |

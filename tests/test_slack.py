@@ -3,6 +3,7 @@
 No test reaches Slack or the Keychain. The IDs and the token are made up.
 """
 
+import http.client
 import io
 import json
 import subprocess
@@ -27,10 +28,23 @@ DAY = "2026-12-30"  # Wordle 2,020
 GRID = ":black_large_square::large_yellow_square:\n:large_green_square::large_green_square:"
 
 
+POSTED = datetime(2026, 12, 30, 8, 5)
+
+
+def said(player_or_id, text, *, media=False, posted=POSTED):
+    """A message from a player (by name) or from any Slack user ID."""
+    return Message(IDS.get(player_or_id, player_or_id), text, posted, media)
+
+
 def share(player, puzzle, result, *, hard=False):
     """A message as the game's share button posts it."""
     star = "*" if hard else ""
-    return Message(IDS[player], f"Wordle {puzzle:,} {result}/6{star}\n\n{GRID}")
+    return said(player, f"Wordle {puzzle:,} {result}/6{star}\n\n{GRID}")
+
+
+def raw(user, text, **extra):
+    """A message as Slack's API returns it."""
+    return {"user": user, "text": text, "ts": f"{POSTED.timestamp():.6f}", **extra}
 
 
 class Response:
@@ -97,25 +111,47 @@ class ReadTokenTests(unittest.TestCase):
             ["/usr/bin/security", "find-generic-password", "-s", "wordle-golf-slack", "-w"],
         )
 
-    def test_a_missing_or_empty_entry_says_how_to_store_one(self):
-        missing = subprocess.CalledProcessError(44, ["security"], stderr="could not be found")
-        empty = subprocess.CompletedProcess([], 0, "\n", "")
-        for outcome, message in ((missing, "security add-generic-password"), (empty, "is empty")):
+    def test_each_keychain_failure_says_what_actually_happened(self):
+        def completed(code, out=""):
+            return {"return_value": subprocess.CompletedProcess([], code, out, "")}
+
+        for outcome, message in (
+            (completed(44), "No Slack token in the Keychain.*security add-generic-password"),
+            (completed(0, "\n"), "is empty"),
+            # A locked Keychain is not a missing entry: adding one again would fail.
+            (completed(36), r"could not be read \(security exit 36\); it may be locked"),
+            (
+                {"side_effect": subprocess.TimeoutExpired(["security"], 30, output=TOKEN)},
+                "did not answer",
+            ),
+            ({"side_effect": OSError("cannot execute")}, "could not be read: cannot execute"),
+        ):
             with (
                 self.subTest(message=message),
                 mock.patch.object(slack.shutil, "which", return_value="/usr/bin/security"),
-                mock.patch.object(
-                    slack.subprocess,
-                    "run",
-                    **(
-                        {"side_effect": outcome}
-                        if isinstance(outcome, Exception)
-                        else {"return_value": outcome}
-                    ),
-                ),
-                self.assertRaisesRegex(slack.SlackError, message),
+                mock.patch.object(slack.subprocess, "run", **outcome) as run,
+                self.assertRaisesRegex(slack.SlackError, message) as caught,
             ):
                 slack.read_token({})
+            self.assertNotIn(TOKEN, str(caught.exception))
+            self.assertIsNone(caught.exception.__cause__ if "answer" in message else None)
+            self.assertEqual(run.call_args.kwargs["timeout"], 30)
+
+    def test_a_malformed_token_is_refused_without_being_shown(self):
+        # Two tokens copied together would otherwise be quoted in full by
+        # http.client's "Invalid header value" error.
+        both = f"{TOKEN}\nxapp-made-up-app-token"
+        keychain = subprocess.CompletedProcess([], 0, f"{both}\n", "")
+        for source in ({slack.TOKEN_VARIABLE: both}, {slack.TOKEN_VARIABLE: "hunter2"}, {}):
+            with (
+                self.subTest(source=bool(source)),
+                mock.patch.object(slack.shutil, "which", return_value="/usr/bin/security"),
+                mock.patch.object(slack.subprocess, "run", return_value=keychain),
+                self.assertRaisesRegex(slack.SlackError, "is not a Slack token") as caught,
+            ):
+                slack.read_token(source)
+            for secret in (TOKEN, "xapp-made-up-app-token", "hunter2"):
+                self.assertNotIn(secret, str(caught.exception))
 
     def test_without_macos_the_variable_is_asked_for(self):
         with (
@@ -136,17 +172,25 @@ class FetchMessagesTests(unittest.TestCase):
     def test_one_page_keeps_people_and_drops_messages_without_an_author(self):
         opener = Opener(
             page(
-                {"user": "U0000000002", "text": "Wordle 2,020 4/6"},
-                {"subtype": "bot_message", "text": "Wordle 2,020 1/6"},
-                {"user": "U0000000001"},
+                raw("U0000000002", "Wordle 2,020 4/6"),
+                {"subtype": "bot_message", "text": "Wordle 2,020 1/6", "ts": "1.0"},
+                raw("U0000000001", None, files=[{"id": "F1"}]),
+                raw("U0000000003", "fwd", attachments=[{"text": "Wordle 2,020 2/6"}]),
             )
         )
         self.assertEqual(
             self.fetch(opener),
-            [Message("U0000000002", "Wordle 2,020 4/6"), Message("U0000000001", "")],
+            [
+                Message("U0000000002", "Wordle 2,020 4/6", POSTED),
+                Message("U0000000001", "", POSTED, has_media=True),
+                Message("U0000000003", "fwd", POSTED, has_media=True),
+            ],
         )
         request = opener.requests[0]
         self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+        # Sent to Slack only: never repeated to wherever a redirect points.
+        self.assertEqual(request.unredirected_hdrs, {"Authorization": f"Bearer {TOKEN}"})
+        self.assertEqual(request.headers, {})
         self.assertTrue(request.full_url.startswith("https://slack.com/api/conversations.history?"))
         self.assertIn(f"channel={CHANNEL}", request.full_url)
         self.assertIn(f"oldest={self.OLDEST.timestamp():.6f}", request.full_url)
@@ -154,22 +198,25 @@ class FetchMessagesTests(unittest.TestCase):
 
     def test_every_page_is_read(self):
         opener = Opener(
-            page({"user": "U0000000001", "text": "a"}, cursor="next=", has_more=True),
-            page({"user": "U0000000002", "text": "b"}),
+            page(raw("U0000000001", "a"), cursor="next=", has_more=True),
+            page(raw("U0000000002", "b")),
         )
         self.assertEqual([message.text for message in self.fetch(opener)], ["a", "b"])
         self.assertNotIn("cursor", opener.requests[0].full_url)
         self.assertIn("cursor=next%3D", opener.requests[1].full_url)
 
     def test_a_partial_read_is_an_error_never_a_result(self):
-        endless = [page({"user": "U0000000001", "text": "a"}, cursor="more")] * 50
+        endless = [page(raw("U0000000001", "a"), cursor="more")] * 50
         for opener, message in (
             (Opener(page(has_more=True)), "gave no way to read them"),
             (Opener(*endless), "more than 10,000 messages"),
             (
-                Opener(page({"user": "U0000000001", "text": "a"}, cursor="x"), {"ok": False}),
+                Opener(page(raw("U0000000001", "a"), cursor="x"), {"ok": False}),
                 "refused the request",
             ),
+            (Opener({"ok": True}), "no list of messages"),
+            (Opener({"ok": True, "messages": None}), "no list of messages"),
+            (Opener(page({"user": "U0000000001", "text": "a"})), "without a readable time"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(slack.SlackError, message):
                 self.fetch(opener)
@@ -190,7 +237,7 @@ class FetchMessagesTests(unittest.TestCase):
 
     def test_a_rate_limit_is_waited_out_once(self):
         waits = []
-        opener = Opener(too_many_requests("7"), page({"user": "U0000000001", "text": "a"}))
+        opener = Opener(too_many_requests("7"), page(raw("U0000000001", "a")))
         self.assertEqual(len(self.fetch(opener, waits.append)), 1)
         self.assertEqual(waits, [7.0])
 
@@ -208,6 +255,8 @@ class FetchMessagesTests(unittest.TestCase):
                 urllib.error.HTTPError(slack.HISTORY_URL, 500, "Server Error", {}, io.BytesIO()),
                 "HTTP 500",
             ),
+            (http.client.IncompleteRead(b"{"), r"cut short or unreadable \(IncompleteRead\)"),
+            (http.client.BadStatusLine("x"), "cut short or unreadable"),
             (b"<html>maintenance</html>", "not valid JSON"),
             (b"[]", "refused the request"),
         ):
@@ -224,8 +273,8 @@ class ResultsFromMessagesTests(unittest.TestCase):
         messages = [
             share("Aj", 2020, 3, hard=True),
             share("Cara", 2020, 4),
-            Message(IDS["Cara"], f"Connections\nPuzzle #1298\n{GRID}"),
-            Message(IDS["Dmitri"], f"Tricky one!\nWordle 2,020 X/6\n\n{GRID}"),
+            said("Cara", f"Connections\nPuzzle #1298\n{GRID}"),
+            said("Dmitri", f"Tricky one!\nWordle 2,020 X/6\n\n{GRID}"),
         ]
         parsed = slack.results_from_messages(messages, USERS)
         self.assertEqual(
@@ -234,15 +283,19 @@ class ResultsFromMessagesTests(unittest.TestCase):
         self.assertEqual(parsed.unattributed, ())
 
     def test_someone_outside_the_league_is_ignored_whatever_they_post(self):
-        messages = [Message(VISITOR, "Wordle 2,020 1/6"), Message(VISITOR, "wordle 2020: 2/6")]
+        messages = [
+            said(VISITOR, "Wordle 2,020 1/6"),
+            said(VISITOR, "wordle 2020: 2/6"),
+            said(VISITOR, "", media=True),
+        ]
         parsed = slack.results_from_messages(messages, USERS)
         self.assertEqual((parsed.shares, parsed.unattributed), ((), ()))
 
     def test_a_players_near_miss_is_reported_with_their_name_not_scored(self):
         messages = [
-            Message(IDS["Bo"], "Finally! Wordle 2,020 4/6"),
-            Message(IDS["Cara"], "wordle #2020: 3/6"),
-            Message(IDS["Aj"], "Bo got Wordle 2,019 2/6 yesterday"),
+            said("Bo", "Finally! Wordle 2,020 4/6"),
+            said("Cara", "wordle #2020: 3/6"),
+            said("Aj", "Bo got Wordle 2,019 2/6 yesterday"),
         ]
         parsed = slack.results_from_messages(messages, USERS)
         self.assertEqual(parsed.shares, ())
@@ -252,6 +305,26 @@ class ResultsFromMessagesTests(unittest.TestCase):
                 Unattributed("Bo wrote: Finally! Wordle 2,020 4/6", DAY),
                 Unattributed("Cara wrote: wordle #2020: 3/6", DAY),
                 Unattributed("Aj wrote: Bo got Wordle 2,019 2/6 yesterday", "2026-12-29"),
+            ),
+        )
+
+    def test_a_players_image_may_be_a_result_so_it_is_reported_under_its_day(self):
+        late = datetime(2026, 12, 31, 13, 30)
+        messages = [
+            said("Bo", "", media=True),
+            said("Cara", "look at this", media=True, posted=late),
+            # Media beside a result the text already gives adds nothing.
+            said("Aj", "Wordle 2,020 3/6", media=True),
+            said("Dmitri", "wordle 2020 4/6", media=True),
+        ]
+        parsed = slack.results_from_messages(messages, USERS)
+        self.assertEqual(parsed.shares, (Share("Aj", 2020, 3),))
+        self.assertEqual(
+            parsed.unattributed,
+            (
+                Unattributed("Bo posted an image or forwarded message at 08:05", DAY),
+                Unattributed("Cara posted an image or forwarded message at 13:30", "2026-12-31"),
+                Unattributed("Dmitri wrote: wordle 2020 4/6", DAY),
             ),
         )
 
@@ -325,7 +398,7 @@ class CliSlackTests(SlackTestCase):
 
     def test_posts_for_days_before_the_start_date_never_become_holes(self):
         self.messages = [share(player, 2019, 2) for player in PLAYERS] + [
-            Message(IDS["Bo"], "wordle 2018 3/6"),
+            said("Bo", "wordle 2018 3/6"),
             *self.messages,
         ]
         status, out, _ = self.slack("--yes")
@@ -349,7 +422,7 @@ class CliSlackTests(SlackTestCase):
         self.assertEqual(rounds.regenerate(self.league, DAY).attempts["Bo"], 7)
 
     def test_a_visitors_post_changes_nothing(self):
-        self.messages = [Message(VISITOR, "Wordle 2,020 1/6"), *self.messages[:3]]
+        self.messages = [said(VISITOR, "Wordle 2,020 1/6"), *self.messages[:3]]
         self.at("2027-01-05T09:00")
         status, out, _ = self.slack("--yes")
         self.assertEqual(status, 0)
@@ -357,7 +430,7 @@ class CliSlackTests(SlackTestCase):
         self.assertEqual(rounds.regenerate(self.league, DAY).attempts["Bo"], 7)
 
     def test_a_players_unclear_result_stops_the_day_instead_of_becoming_an_x(self):
-        self.messages = [*self.messages[:3], Message(IDS["Bo"], "Finally! Wordle 2,020 4/6")]
+        self.messages = [*self.messages[:3], said("Bo", "Finally! Wordle 2,020 4/6")]
         self.at("2027-01-05T09:00")
         status, out, err = self.slack("--yes")
         self.assertEqual(status, 1)
@@ -366,7 +439,7 @@ class CliSlackTests(SlackTestCase):
         self.assertIn("cannot be scored from the channel's posts. Enter that day by hand.", err)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
-    def test_a_day_nobody_posted_is_passed_over_even_with_yes(self):
+    def test_a_day_nobody_posted_is_passed_over_once_its_cutoff_has_gone(self):
         # The whole channel was read, so the gap is real, unlike in pasted text.
         self.at("2027-01-02T09:00")
         self.messages += [share(player, 2022, 5) for player in PLAYERS]
@@ -374,6 +447,40 @@ class CliSlackTests(SlackTestCase):
         self.assertEqual(status, 0)
         self.assertIn("NOTE: no results here for 2026-12-31.", out)
         self.assertEqual(rounds.recorded_dates(self.league), [DAY, "2027-01-01"])
+
+    def test_a_day_with_no_posts_yet_is_not_closed_by_a_later_complete_day(self):
+        # Everyone posted the 31st early; nobody has posted the 30th, whose
+        # cutoff is still three hours away. Recording the 31st would close it.
+        self.messages = [share(player, 2021, 3) for player in PLAYERS]
+        self.at("2026-12-31T09:00")
+        status, out, _ = self.slack("--yes")
+        self.assertEqual(status, 0)
+        self.assertIn("Waiting: 2026-12-30 has no post yet from Dmitri, Cara, Aj and Bo.", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [])
+
+        self.at("2026-12-31T12:00")
+        status, out, _ = self.slack("--yes")
+        self.assertEqual(status, 0)
+        # The empty start date itself is pointed out, not passed over in silence.
+        self.assertIn("NOTE: no results here for 2026-12-30.", out)
+        self.assertEqual(rounds.recorded_dates(self.league), ["2026-12-31"])
+
+    def test_a_players_image_stops_the_day_instead_of_becoming_an_x(self):
+        self.messages = [*self.messages[:3], said("Bo", "", media=True)]
+        self.at("2027-01-05T09:00")
+        status, out, _ = self.slack("--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("Seen but not scored: Bo posted an image or forwarded message", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [])
+
+    def test_ready_days_are_recorded_and_a_stopped_day_still_ends_in_failure(self):
+        self.at("2027-01-05T09:00")
+        self.messages += [share("Cara", 2021, 3), said("Bo", "wordle 2021 4/6")]
+        status, out, err = self.slack("--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("STOPPED at 2026-12-31", out)
+        self.assertIn("Error: 2026-12-31 was not recorded and needs entering by hand:", err)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
 
     def test_a_channel_that_cannot_be_read_records_nothing(self):
         self.messages = slack.SlackError("Slack could not be reached: no route to host.")
@@ -440,6 +547,17 @@ class DailySlackTests(SlackTestCase):
         )
         self.assertIn("CURRENT STANDINGS - Hole 2/18", out)
         self.copy_png.assert_not_called()
+
+    def test_a_stopped_day_fails_the_run_after_the_ready_days_are_finished(self):
+        self.at("2027-01-05T09:00")
+        self.messages += [share("Cara", 2021, 3), said("Bo", "wordle 2021 4/6")]
+        with mock.patch.object(daily, "import_to_photos") as photos:
+            status, _, err = self.daily("--yes")
+        self.assertEqual(status, 1)
+        self.assertEqual(self.log(), ["Add Wordle Golf results for 2026-12-30", "init"])
+        photos.assert_called_once_with([self.paths.scorecard_png(DAY)])
+        self.assertIn("Error: 2026-12-31 was not recorded and needs entering by hand:", err)
+        self.assertNotIn("NOT done", err)
 
     def test_nothing_ready_is_a_quiet_success(self):
         self.messages = self.messages[:2]

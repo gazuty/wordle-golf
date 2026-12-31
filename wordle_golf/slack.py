@@ -11,8 +11,10 @@ logged or put into an error message.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -37,6 +39,13 @@ _MAX_PAGES = 50
 _TIMEOUT_SECONDS = 30
 _LONGEST_RATE_LIMIT_WAIT = 60
 
+# What a Slack token looks like. Anything else (two tokens pasted together, a
+# stray newline) is refused here, because further on a malformed header value
+# is quoted in full in the standard library's error.
+_TOKEN_SHAPE = re.compile(r"xox[a-z]-[A-Za-z0-9-]+")
+_KEYCHAIN_NOT_FOUND = 44
+_KEYCHAIN_TIMEOUT_SECONDS = 30
+
 _HINTS = {
     "invalid_auth": "The token is wrong or was revoked: install the Slack app again.",
     "token_revoked": "The token was revoked: install the Slack app again.",
@@ -57,13 +66,16 @@ class SlackError(RuntimeError):
 class Message:
     user: str
     text: str
+    posted: datetime  # local time
+    # An image, file or forwarded message came with it: content this tool cannot read.
+    has_media: bool = False
 
 
 def read_token(environ: Mapping[str, str] | None = None) -> str:
     """The Slack user token: from ``$WORDLE_GOLF_SLACK_TOKEN``, else the macOS Keychain."""
     from_environment = (os.environ if environ is None else environ).get(TOKEN_VARIABLE, "").strip()
     if from_environment:
-        return from_environment
+        return _checked(from_environment, f"${TOKEN_VARIABLE}")
     security = shutil.which("security")
     if security is None:
         raise SlackError(
@@ -72,18 +84,40 @@ def read_token(environ: Mapping[str, str] | None = None) -> str:
     try:
         result = subprocess.run(  # noqa: S603 - fixed command
             [security, "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
-            check=True,
+            check=False,
             capture_output=True,
             text=True,
+            # A locked Keychain can put up a dialog nobody is there to answer.
+            timeout=_KEYCHAIN_TIMEOUT_SECONDS,
         )
-    except (subprocess.CalledProcessError, OSError) as exc:
+    except subprocess.TimeoutExpired:
+        # Not chained: the exception carries whatever the command had printed.
+        raise SlackError(
+            "The Keychain did not answer (it may be locked and waiting for a password)."
+        ) from None
+    except OSError as exc:
+        raise SlackError(f"The Keychain could not be read: {exc}.") from exc
+    if result.returncode == _KEYCHAIN_NOT_FOUND:
         raise SlackError(
             f"No Slack token in the Keychain under '{KEYCHAIN_SERVICE}'. Store it with: "
             f'security add-generic-password -s {KEYCHAIN_SERVICE} -a "$USER" -w'
-        ) from exc
+        )
+    if result.returncode != 0:
+        raise SlackError(
+            f"The Keychain could not be read (security exit {result.returncode}); it may be locked."
+        )
     token = result.stdout.strip()
     if not token:
         raise SlackError(f"The Keychain entry '{KEYCHAIN_SERVICE}' is empty.")
+    return _checked(token, f"the Keychain entry '{KEYCHAIN_SERVICE}'")
+
+
+def _checked(token: str, origin: str) -> str:
+    """``token`` if it has a Slack token's shape; the error never shows the value."""
+    if not _TOKEN_SHAPE.fullmatch(token):
+        raise SlackError(
+            f"What {origin} holds is not a Slack token (one line starting xoxp-). Store it again."
+        )
     return token
 
 
@@ -111,11 +145,12 @@ def fetch_messages(
         if cursor:
             parameters["cursor"] = cursor
         page = _get(token, parameters, opener, sleep)
-        for raw in page.get("messages", []):
-            if isinstance(raw, dict) and isinstance(raw.get("user"), str):
-                messages.append(Message(raw["user"], str(raw.get("text", ""))))
+        raw_messages = page.get("messages")
+        if not isinstance(raw_messages, list):
+            raise SlackError("Slack's answer had no list of messages.")
+        messages.extend(message for raw in raw_messages if (message := _message(raw)) is not None)
         metadata = page.get("response_metadata")
-        cursor = str(metadata.get("next_cursor", "")) if isinstance(metadata, dict) else ""
+        cursor = str(metadata.get("next_cursor") or "") if isinstance(metadata, dict) else ""
         if not cursor:
             if page.get("has_more"):
                 raise SlackError("Slack said there are more messages but gave no way to read them.")
@@ -126,14 +161,27 @@ def fetch_messages(
     )
 
 
+def _message(raw: object) -> Message | None:
+    """A person's message from Slack's JSON; None for one with no author (a bot, a notice)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("user"), str):
+        return None
+    try:
+        posted = datetime.fromtimestamp(float(raw["ts"]))
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        raise SlackError("Slack sent a message without a readable time.") from exc
+    has_media = bool(raw.get("files")) or bool(raw.get("attachments"))
+    return Message(raw["user"], str(raw.get("text") or ""), posted, has_media)
+
+
 def _get(
     token: str, parameters: Mapping[str, str], opener: Opener, sleep: Callable[[float], None]
 ) -> dict[str, Any]:
     """One page of the channel's history, waiting once if Slack asks for a pause."""
     request = urllib.request.Request(  # noqa: S310 - fixed https URL
-        f"{HISTORY_URL}?{urllib.parse.urlencode(parameters)}",
-        headers={"Authorization": f"Bearer {token}"},
+        f"{HISTORY_URL}?{urllib.parse.urlencode(parameters)}"
     )
+    # Unredirected: if anything answers with a redirect, the token is not sent on.
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
     for attempt in (1, 2):
         try:
             with opener(request, timeout=_TIMEOUT_SECONDS) as response:
@@ -147,6 +195,10 @@ def _get(
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise SlackError(f"Slack could not be reached: {reason}.") from exc
+        except http.client.HTTPException as exc:  # a dropped or garbled response
+            raise SlackError(
+                f"Slack's answer was cut short or unreadable ({type(exc).__name__})."
+            ) from exc
     try:
         page = json.loads(body)
     except ValueError as exc:
@@ -176,7 +228,9 @@ def results_from_messages(
 
     A message from anyone else is ignored: its author is known, and is not in
     the league. A player's line that reads like a result without being the
-    game's own share line is reported, never scored and never ignored.
+    game's own share line is reported, never scored and never ignored. So is
+    a player's image or forwarded message with no result in its text: it may
+    be a screenshot of one. It is filed under the day it was posted.
     """
     found: dict[shares.Share, None] = {}
     unscored: list[shares.Unattributed] = []
@@ -184,11 +238,18 @@ def results_from_messages(
         player = users.get(message.user)
         if player is None:
             continue
+        scored_before = len(found)
+        own: list[shares.Unattributed] = []
         for raw_line in message.text.splitlines():
-            line = raw_line.strip()
-            own: list[shares.Unattributed] = []
-            shares.collect_result(line, player, found, own)
-            unscored.extend(
-                shares.Unattributed(f"{player} wrote: {result.line}", result.date) for result in own
+            shares.collect_result(raw_line.strip(), player, found, own)
+        unscored.extend(
+            shares.Unattributed(f"{player} wrote: {result.line}", result.date) for result in own
+        )
+        if message.has_media and len(found) == scored_before and not own:
+            unscored.append(
+                shares.Unattributed(
+                    f"{player} posted an image or forwarded message at {message.posted:%H:%M}",
+                    message.posted.date().isoformat(),
+                )
             )
     return shares.ParsedText(tuple(found), tuple(unscored))
