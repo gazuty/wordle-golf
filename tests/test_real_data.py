@@ -43,7 +43,9 @@ class RealDataTests(TempRepoTestCase):
         self.assertTrue(holes, "the league has no recorded holes to check")
         for hole in holes:
             saved = self.real.paths.scorecard_text(hole.date).read_text(encoding="utf-8")
-            self.assertEqual(daily_text_card(hole, self.real.tournament), saved, hole.date)
+            self.assertEqual(
+                daily_text_card(hole, self.real.tournament_for(hole.round_start)), saved, hole.date
+            )
 
 
 if __name__ == "__main__":

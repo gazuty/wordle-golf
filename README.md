@@ -63,6 +63,15 @@ the name used here). An optional `slack` section (a channel ID, each player's
 Slack user ID and a start date) lets `--slack` read the results from a Slack
 channel; see USAGE.md.
 
+A tournament is one round of 18 holes; the next hole recorded after it starts
+a new one. With `tournament_word` in `league.json`, each tournament gets its
+own name from the golf calendar, built around that word: with `"Example"`, a
+round played in early April is "The Example Masters" and one played in late
+April "The Example Heritage". `tournament_names` sets a name by hand for the
+round that starts on a given date. With the word set, `tournament` is no
+longer used; without the word or a chosen name, every round is called
+`tournament`. See "Tournament names" in USAGE.md.
+
 Each player gets a command-line option named after them in lower case, so
 names are single words of letters and digits. The examples below use the players from
 `league.example.json`.
@@ -151,6 +160,7 @@ wordle_golf/
   scoring.py            scoring table and input validation (no I/O)
   shares.py             Wordle results from chat text; which days are ready
   clipboard.py          read copied text, copy a scorecard image (macOS)
+  tournaments.py        name each round after the golf calendar
   slack.py              read a Slack channel's posts and post scorecards (user token)
   store.py              SQLite history and the JSON exports
   commentary.py         the one-line comment on each day

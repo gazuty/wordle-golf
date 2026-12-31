@@ -1,5 +1,6 @@
 {
   "tournament": "The Example Open",
+  "tournament_word": "Example",
   "players": ["Dmitri", "Cara", "Aj", "Bo"],
   "grace_hours": 12,
   "chat_names": {
