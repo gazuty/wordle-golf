@@ -114,6 +114,8 @@ names are single words of letters and digits. The examples below use the players
 - Every player must have a score. A partial set of score options is an
   error; it does not fall back to interactive entry.
 - Tied players share a position, and a tie for first is a shared win.
+- Scorecards list the players as a leaderboard does: the lowest running
+  total at the top, and players level on total in name order.
 
 ## Where the data lives
 

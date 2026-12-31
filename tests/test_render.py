@@ -30,13 +30,57 @@ class TextCardTests(unittest.TestCase):
             "\n"
             "Player     | Attempts | Score           | Total\n"
             "-------------------------------------------------\n"
-            "Dmitri     |    4     | 0 (Par)         |   E\n"
             "Cara       |    3     | -1 (Birdie)     |  -1\n"
+            "Dmitri     |    4     | 0 (Par)         |   E\n"
             "Aj         |    5     | +1 (Bogey)      |  +1\n"
             "Bo         |    X     | +3 (X)          |  +3\n"
             "\n"
             "💬 🙈 A trip to the range for Bo.\n",
         )
+
+
+class LeadersFirstTests(TempRepoTestCase):
+    def later_hole(self):
+        """Hole 2: Bo wins the day but still trails; Cara and Dmitri are level."""
+        return Hole(
+            date="2026-03-25",
+            number=2,
+            round_start="2026-03-24",
+            attempts={"Dmitri": 3, "Cara": 4, "Aj": 5, "Bo": 2},
+            scores={"Dmitri": -1, "Cara": 0, "Aj": 1, "Bo": -2},
+            totals={"Dmitri": -1, "Cara": -1, "Aj": 2, "Bo": 1},
+            commentary="",
+        )
+
+    def test_the_order_is_by_running_total_not_by_the_days_score(self):
+        self.assertEqual(render.leaders_first(self.later_hole()), ["Cara", "Dmitri", "Bo", "Aj"])
+
+    def test_the_text_card_lists_the_leader_first(self):
+        rows = render.daily_text_card(self.later_hole(), TOURNAMENT).splitlines()[5:9]
+        self.assertEqual([row.split()[0] for row in rows], ["Cara", "Dmitri", "Bo", "Aj"])
+
+    def drawn_names(self, recent):
+        """The player names the daily image draws, in the order drawn, with their heights."""
+        drawn = []
+        real = ImageDraw.ImageDraw.text
+
+        def text(draw, position, value, *args, **kwargs):
+            if value in recent[-1].attempts:
+                drawn.append((value, position[1]))
+            return real(draw, position, value, *args, **kwargs)
+
+        with mock.patch.object(ImageDraw.ImageDraw, "text", text):
+            render.render_daily_png(recent[-1], recent, self.paths.root / "card.png", TOURNAMENT)
+        return drawn
+
+    def test_the_image_lists_the_leader_at_the_top_and_keeps_that_order_in_each_column(self):
+        drawn = self.drawn_names([hole(), self.later_hole()])
+        order = ["Cara", "Dmitri", "Bo", "Aj"]
+        # The main table, then one column of the panel for each of the two holes.
+        self.assertEqual([name for name, _ in drawn], order * 3)
+        for block in (drawn[:4], drawn[4:8], drawn[8:]):
+            heights = [height for _, height in block]
+            self.assertEqual(heights, sorted(heights))
 
 
 class ImageTextTests(unittest.TestCase):

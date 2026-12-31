@@ -122,8 +122,16 @@ def _save_png(image: Image.Image, path: Path) -> Path:
 # --------------------------------------------------------------------------
 
 
+def leaders_first(hole: Hole) -> list[str]:
+    """The players as a leaderboard lists them: lowest running total at the top.
+
+    Players level on total are in name order, as in the standings.
+    """
+    return [player for _, player, _ in standings(hole.totals)]
+
+
 def daily_text_card(hole: Hole, tournament: str) -> str:
-    """The plain-text scorecard for one hole."""
+    """The plain-text scorecard for one hole, the tournament's leader first."""
     lines = [
         f"🏌️ {tournament.upper()} - Hole {hole.number}/{HOLES_PER_ROUND}",
         f"📅 {hole.date}",
@@ -131,7 +139,7 @@ def daily_text_card(hole: Hole, tournament: str) -> str:
         f"{'Player':<10} | Attempts | Score           | Total",
         "-" * 49,
     ]
-    for player in hole.attempts:
+    for player in leaders_first(hole):
         attempts = hole.attempts[player]
         score_text = f"{format_relative_score(hole.scores[player], '0')} ({score_name(attempts)})"
         lines.append(
@@ -159,7 +167,7 @@ def _draw_green_icon(draw: ImageDraw.ImageDraw, origin: tuple[int, int]) -> None
 
 
 def _draw_daily_table(draw: ImageDraw.ImageDraw, hole: Hole, header: Font, body: Font) -> None:
-    """The main block: one row per player for today's hole."""
+    """The main block: one row per player for today's hole, the leader at the top."""
     left, top, row_height = 90, 220, 90
     columns = (left, 440, 700, 1050, 1320)
 
@@ -168,7 +176,7 @@ def _draw_daily_table(draw: ImageDraw.ImageDraw, hole: Hole, header: Font, body:
         draw.text((x, top), title, font=header, fill=_CREAM)
     draw.line((left, top + 42, 1490, top + 42), fill=_GOLD, width=2)
 
-    for row, player in enumerate(hole.attempts):
+    for row, player in enumerate(leaders_first(hole)):
         y = top + 70 + row * row_height
         attempts, score = hole.attempts[player], hole.scores[player]
         color = score_to_color(score)
@@ -188,7 +196,11 @@ def _draw_daily_table(draw: ImageDraw.ImageDraw, hole: Hole, header: Font, body:
 def _draw_recent_holes(
     draw: ImageDraw.ImageDraw, recent: Sequence[Hole], header: Font, small: Font
 ) -> None:
-    """A compact panel with the latest holes of the round, oldest first."""
+    """A compact panel with the latest holes of the round, oldest first.
+
+    Every column lists the players in the order of the main table (the
+    standings after the latest hole), so a player stays on one line across it.
+    """
     draw.rounded_rectangle((70, 650, 1530, 840), radius=24, fill=_PAPER, outline=_GOLD, width=3)
     draw.text((95, 675), "Recent Holes", font=header, fill=_PANEL)
 
@@ -204,7 +216,7 @@ def _draw_recent_holes(
     for index, hole in enumerate(recent[-RECENT_HOLES_TO_SHOW:]):
         x = 340 + index * 270
         draw.text((x, 680), f"H{hole.number}  {hole.date}", font=small, fill="#6B5A32")
-        for row, player in enumerate(hole.attempts):
+        for row, player in enumerate(leaders_first(recent[-1])):
             y = 720 + row * 28
             score = hole.scores[player]
             summary = (
