@@ -9,6 +9,7 @@ and ``regenerate`` repairs it.
 
 from __future__ import annotations
 
+import html
 import random
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -209,14 +210,15 @@ def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) ->
             ) from exc
         # The file name is the sign; the caption stands in where Slack gives
         # a file without its name.
-        if any(day in seen.scorecards or seen.text.strip() == comment for seen in in_channel):
+        if any(day in seen.scorecards or _says(seen.text, comment) for seen in in_channel):
             return False
         if not begun_here and not again:
             raise ValueError(
                 f"Posting the scorecard for {day} was already begun ({_when(record)}) and the "
                 "channel does not show it. It may still be on its way, or another run may be "
                 "posting it now. Nothing was posted. Look in the channel in a few minutes; if "
-                f"it is still missing, run: wordle-golf.py --post {day} --again"
+                f"it is still missing, post it with: wordle-golf.py --post {day} --again "
+                "(not while another run is under way)."
             )
         slack.post_scorecard(token, source.channel, image, day, comment)
     except slack.PostUncertain:
@@ -232,11 +234,21 @@ def _begin_post(record: Path) -> bool:
     """Note that a post is being made. False if the note is already there: only one run makes it."""
     record.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with record.open("x", encoding="utf-8") as note:
-            note.write(f"{datetime.now():%Y-%m-%d %H:%M}\n")
+        note = record.open("x", encoding="utf-8")
     except FileExistsError:
         return False
+    try:
+        with note:
+            note.write(f"{datetime.now():%Y-%m-%d %H:%M}\n")
+    except OSError:
+        record.unlink(missing_ok=True)  # nothing was sent: do not leave a false note
+        raise
     return True
+
+
+def _says(text: str, comment: str) -> bool:
+    """Whether a message's text is ``comment``; Slack sends ``&``, ``<`` and ``>`` escaped."""
+    return html.unescape(text).strip() == comment
 
 
 def _when(record: Path) -> str:

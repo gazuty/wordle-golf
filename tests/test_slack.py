@@ -385,6 +385,13 @@ class PostScorecardTests(unittest.TestCase):
         self.assertEqual(len(opener.requests), 4)
         self.assertEqual(self.slept, [2.0])
 
+    def test_a_refusal_this_tool_does_not_know_leaves_it_unknown(self):
+        answer = {"ok": False, "error": "file_update_failed"}
+        with self.assertRaises(slack.PostUncertain):
+            slack.post_scorecard(
+                TOKEN, CHANNEL, self.image, DAY, COMMENT, opener=Opener(TICKET, b"OK", answer)
+            )
+
     def test_a_refusal_of_the_last_request_means_nothing_was_posted(self):
         _, error = self.post(TICKET, b"OK", {"ok": False, "error": "not_in_channel"})
         self.assertIn("Join the channel in Slack first. Nothing was posted.", error)
@@ -746,6 +753,32 @@ class CliSlackTests(SlackTestCase):
                 post.assert_called_once()
                 self.paths.slack_post_record(DAY).unlink()
 
+    def test_an_interrupted_post_counts_as_begun(self):
+        self.slack("--yes")
+        with (
+            mock.patch.object(rounds.slack, "post_scorecard", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            rounds.post_scorecard_to_slack(self.league, DAY)
+        self.assertTrue(self.paths.slack_post_record(DAY).exists())
+
+    def test_a_failure_under_again_leaves_the_earlier_runs_note(self):
+        self.slack("--yes")
+        self.post(fails_with=slack.PostUncertain("no clear answer"))
+        failure = slack.SlackRefusal("Slack refused the request. Nothing was posted.")
+        self.assertEqual(self.post("--again", fails_with=failure)[0], 1)
+        self.assertTrue(self.paths.slack_post_record(DAY).exists())
+
+    def test_a_note_that_could_not_be_written_is_not_left_behind(self):
+        self.slack("--yes")
+        with (
+            mock.patch.object(rounds, "datetime") as clock,
+            self.assertRaises(OSError),
+        ):
+            clock.now.side_effect = OSError("disk full")
+            rounds._begin_post(self.paths.slack_post_record(DAY))
+        self.assertFalse(self.paths.slack_post_record(DAY).exists())
+
     def test_a_run_that_finds_another_posting_the_same_day_posts_nothing(self):
         self.slack("--yes")
         record = self.paths.slack_post_record(DAY)
@@ -761,7 +794,8 @@ class CliSlackTests(SlackTestCase):
     def test_the_caption_alone_shows_a_scorecard_is_already_there(self):
         # Slack can return a file without its name.
         self.slack("--yes")
-        caption = f"{TOURNAMENT}: scorecard for 30 December 2026"
+        self.league = League(self.paths, PLAYERS, "Fish & Chips", slack=self.league.slack)
+        caption = "Fish &amp; Chips: scorecard for 30 December 2026"
         self.messages = [*self.messages, Message(IDS["Dmitri"], caption, POSTED, has_media=True)]
         status, post, out, _ = self.post()
         self.assertEqual(status, 0)

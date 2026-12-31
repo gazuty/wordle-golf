@@ -65,6 +65,25 @@ _SERVER_FAILURES = frozenset(
     {"internal_error", "fatal_error", "service_unavailable", "request_timeout"}
 )
 
+# Refusals of the request that makes a post visible which are known to mean
+# that nothing was posted. Any other answer, a code this tool has not met
+# included, leaves it unknown: a wrong "nothing was posted" invites a second copy.
+_NOTHING_POSTED = frozenset(
+    {
+        "invalid_auth",
+        "not_authed",
+        "token_revoked",
+        "token_expired",
+        "account_inactive",
+        "missing_scope",
+        "no_permission",
+        "channel_not_found",
+        "not_in_channel",
+        "is_archived",
+        "ratelimited",
+    }
+)
+
 Opener = Callable[..., Any]
 
 
@@ -80,7 +99,11 @@ class PostUncertain(SlackError):
 
 
 class SlackRefusal(SlackError):
-    """Slack answered, and the answer was no: the request had no effect."""
+    """Slack answered, and the answer was no. ``code`` is Slack's name for the reason."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -270,7 +293,7 @@ def post_scorecard(
     try:
         file_id = _upload(token, scorecard_file_name(day), content, opener, sleep)
     except SlackError as exc:
-        raise type(exc)(f"{exc} Nothing was posted.") from exc
+        raise SlackError(f"{exc} Nothing was posted.") from exc
     completion = {
         "files": json.dumps([{"id": file_id, "title": comment}]),
         "channel_id": channel,
@@ -278,9 +301,9 @@ def post_scorecard(
     }
     try:
         _call(token, COMPLETE_UPLOAD_URL, completion, opener, sleep, scope=_POST_SCOPE)
-    except SlackRefusal as exc:
-        raise SlackRefusal(f"{exc} Nothing was posted.") from exc
     except SlackError as exc:
+        if isinstance(exc, SlackRefusal) and exc.code in _NOTHING_POSTED:
+            raise SlackRefusal(f"{exc} Nothing was posted.", exc.code) from exc
         raise PostUncertain(
             f"{exc} The scorecard for {day} may or may not have been posted. Slack can "
             "take a few minutes to show a post: wait, then look in the channel."
@@ -352,7 +375,7 @@ def _call(
         # Slack's own failure: part of the request may have taken effect.
         raise SlackError(f"Slack failed while handling the request ({error}).")
     hint = _HINTS.get(error, "").format(scope=scope)
-    raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip())
+    raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip(), error)
 
 
 def _send(request: urllib.request.Request, opener: Opener, sleep: Callable[[float], None]) -> bytes:

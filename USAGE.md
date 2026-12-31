@@ -182,7 +182,8 @@ the app again, and store the token again if Slack shows a new one.
     was posted.
 - If a post is refused for that reason and the scorecard still has not
   appeared after a few minutes, `wordle-golf.py --post DATE --again` posts
-  it. The channel is still read first.
+  it. The channel is still read first. Do not use `--again` while another
+  run may still be posting.
 - To replace a scorecard, delete its message in Slack, then use
   `--post DATE --again`.
 - The notes are per computer. Keep `data/slack-posts/` out of Git (add it to
@@ -343,7 +344,7 @@ duplicate.
 |----------|-------------|
 | scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos, posting in Slack), then run `daily-run.py --paste` again with the same text (or `--slack` again): recorded days are left alone |
 | scorecard files written for DATE | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
-| committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
+| committed | in the data directory: `git add data/scores.db data/scores.json data/current.json scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |
 | imported into Apple Photos | drag `scorecards/DATE.png` into Photos |
 | scorecards posted in Slack | `.venv/bin/python wordle-golf.py --post DATE` for each recorded day (a scorecard already in the channel, or one whose posting was begun, is not posted again) |
