@@ -38,6 +38,9 @@ class LoadLeagueTests(TempRepoTestCase):
         self.assertEqual(source.users, (("W0000000001", "Zed"), ("U0000000002", "Amy")))
         self.assertEqual(source.start_date, "2027-01-01")
         self.assertEqual(source.skip_dates, ())
+        self.assertFalse(source.post_scorecards)
+        self.write(slack(post_scorecards=True))
+        self.assertTrue(league.load_league(self.paths.root).slack.post_scorecards)
         self.write(slack(skip_dates=["2027-01-09", "2027-01-05", "2027-01-09"]))
         self.assertEqual(
             league.load_league(self.paths.root).slack.skip_dates, ("2027-01-05", "2027-01-09")
@@ -110,6 +113,7 @@ class LoadLeagueTests(TempRepoTestCase):
             (slack(start_date=None), "'slack.start_date' must be a date"),
             (slack(skip_dates="2027-01-05"), "'slack.skip_dates' must be a list of dates"),
             (slack(skip_dates=["5 Jan"]), "'slack.skip_dates' must be a list of dates"),
+            (slack(post_scorecards="yes"), "'slack.post_scorecards' must be true or false"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Bob": ["B"]}}, "who is not a player"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": "A"}}, "must be a list of names"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": [""]}}, "must be a list of names"),

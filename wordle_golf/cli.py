@@ -127,6 +127,12 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         action="store_true",
         help="Record the Wordle results posted in the league's Slack channel",
     )
+    actions.add_argument(
+        "--post",
+        type=argparse_type(parse_date),
+        metavar="DATE",
+        help="Post the saved scorecard image for a date in the league's Slack channel",
+    )
     parser.add_argument(
         "--yes",
         action="store_true",
@@ -428,6 +434,7 @@ def check_arguments(
         or args.round_summary is not None
         or args.paste is not None
         or args.slack
+        or args.post is not None
     )
     if action_chosen and (given or args.date):
         parser.error("--date and score options cannot be combined with another action.")
@@ -452,6 +459,15 @@ def run_slack(league: League, *, assume_yes: bool) -> None:
         raise ValueError(needs_attention(stopped))
 
 
+def run_round_summary(league: League, round_start: str | None, *, photos: bool) -> None:
+    summary = rounds.write_round_summary(league, round_start)
+    for image in summary.images:
+        print(f"Wrote {image}")
+    if photos:
+        import_to_photos(summary.images)
+        print(f"Imported {len(summary.images)} images into Apple Photos.")
+
+
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: League) -> None:
     attempts = attempts_from_args(args, league.players)
     given = {player: value for player, value in attempts.items() if value is not None}
@@ -463,6 +479,9 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: Leagu
         holes = record_from_chat(league, args.paste, assume_yes=args.yes)
         if holes:
             copy_scorecard_for_pasting(league, holes[-1].date)
+    elif args.post is not None:
+        rounds.post_scorecard_to_slack(league, args.post)
+        print(f"Posted the scorecard for {args.post} in the Slack channel.")
     elif args.leaderboard:
         print_leaderboard(league)
     elif args.scorecard is not None:
@@ -471,12 +490,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: Leagu
         hole = rounds.regenerate(league, args.regenerate)
         print(f"Rebuilt the exports and scorecards for {hole.date}.")
     elif args.round_summary is not None:
-        summary = rounds.write_round_summary(league, args.round_summary or None)
-        for image in summary.images:
-            print(f"Wrote {image}")
-        if args.photos:
-            import_to_photos(summary.images)
-            print(f"Imported {len(summary.images)} images into Apple Photos.")
+        run_round_summary(league, args.round_summary or None, photos=args.photos)
     elif given:
         if len(given) != len(league.players):
             parser.error("Provide scores for all players or omit them all for interactive mode.")

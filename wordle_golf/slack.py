@@ -1,8 +1,10 @@
 """Reading the league's Wordle results straight from a Slack channel.
 
-Read-only, with a user token: the tool reads the channel as its owner can and
-posts nothing. Each message carries its author's Slack user ID, so a result is
-credited by ID and never by parsing names out of text.
+With a user token: the tool reads the channel as its owner can. Each message
+carries its author's Slack user ID, so a result is credited by ID and never
+by parsing names out of text. It posts only when the league asks for it or
+``--post`` is used, and then only a day's scorecard image, under the token
+owner's name.
 
 The token is a secret. It is read from the macOS Keychain (or an environment
 variable), sent only to slack.com in a request header, and never printed,
@@ -24,11 +26,14 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from wordle_golf import shares
 
 HISTORY_URL = "https://slack.com/api/conversations.history"
+UPLOAD_URL_URL = "https://slack.com/api/files.getUploadURLExternal"
+COMPLETE_UPLOAD_URL = "https://slack.com/api/files.completeUploadExternal"
 TOKEN_VARIABLE = "WORDLE_GOLF_SLACK_TOKEN"  # noqa: S105 - the variable's name, not a token
 KEYCHAIN_SERVICE = "wordle-golf-slack"
 
@@ -50,7 +55,7 @@ _HINTS = {
     "invalid_auth": "The token is wrong or was revoked: install the Slack app again.",
     "token_revoked": "The token was revoked: install the Slack app again.",
     "account_inactive": "The token's account is deactivated.",
-    "missing_scope": "The Slack app needs the channels:history (or groups:history) scope.",
+    "missing_scope": "The Slack app lacks a permission: {scope}.",
     "channel_not_found": "Check 'channel' in league.json, and that you are in the channel.",
     "not_in_channel": "Join the channel in Slack first.",
 }
@@ -59,7 +64,14 @@ Opener = Callable[..., Any]
 
 
 class SlackError(RuntimeError):
-    """The channel could not be read. Nothing can be concluded about who posted."""
+    """Slack could not be read from or posted to.
+
+    After a failed read nothing can be concluded about who posted.
+    """
+
+
+class SlackRefusal(SlackError):
+    """Slack answered, and the answer was no: the request had no effect."""
 
 
 @dataclass(frozen=True)
@@ -69,6 +81,19 @@ class Message:
     posted: datetime  # local time
     # An image, file or forwarded message came with it: content this tool cannot read.
     has_media: bool = False
+
+
+_READ_SCOPE = "channels:history (or groups:history for a private channel)"
+_POST_SCOPE = "files:write (add it to the app, then install the app again)"
+
+# The file name of a scorecard this tool posted. A message made only of such
+# files is the tool's own post, not something a player posted in place of a
+# result.
+_OWN_FILE = re.compile(r"wordle-golf-scorecard-\d{4}-\d{2}-\d{2}\.png")
+
+
+def scorecard_file_name(day: str) -> str:
+    return f"wordle-golf-scorecard-{day}.png"
 
 
 def read_token(environ: Mapping[str, str] | None = None) -> str:
@@ -144,7 +169,8 @@ def fetch_messages(
         }
         if cursor:
             parameters["cursor"] = cursor
-        page = _get(token, parameters, opener, sleep)
+        url = f"{HISTORY_URL}?{urllib.parse.urlencode(parameters)}"
+        page = _call(token, url, None, opener, sleep, scope=_READ_SCOPE)
         if page.get("is_limited"):
             # A free workspace hides older messages: what came back is not everything.
             raise SlackError(
@@ -178,10 +204,16 @@ def _message(raw: object) -> Message | None:
         posted = datetime.fromtimestamp(float(raw["ts"]))
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         raise SlackError("Slack sent a message without a readable time.") from exc
-    has_media = bool(raw.get("files")) or any(
+    # A scorecard this tool posted is not a player's unreadable result. Only
+    # the file is discounted: whatever the message says is still read.
+    has_media = any(not _is_own_scorecard(file) for file in raw.get("files") or []) or any(
         not _is_link_preview(attachment) for attachment in raw.get("attachments") or []
     )
     return Message(raw["user"], str(raw.get("text") or ""), posted, has_media)
+
+
+def _is_own_scorecard(file: object) -> bool:
+    return isinstance(file, dict) and bool(_OWN_FILE.fullmatch(str(file.get("name") or "")))
 
 
 def _is_link_preview(attachment: object) -> bool:
@@ -196,20 +228,117 @@ def _is_link_preview(attachment: object) -> bool:
     return not forwarded and bool(attachment.get("from_url") or attachment.get("original_url"))
 
 
-def _get(
-    token: str, parameters: Mapping[str, str], opener: Opener, sleep: Callable[[float], None]
-) -> dict[str, Any]:
-    """One page of the channel's history, waiting once if Slack asks for a pause."""
-    request = urllib.request.Request(  # noqa: S310 - fixed https URL
-        f"{HISTORY_URL}?{urllib.parse.urlencode(parameters)}"
+def post_scorecard(
+    token: str,
+    channel: str,
+    image: Path,
+    day: str,
+    comment: str,
+    *,
+    opener: Opener = urllib.request.urlopen,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Post a day's scorecard image in ``channel`` as the token's owner.
+
+    Slack takes a file in three requests: ask where to send it, send the
+    bytes, then say where it is to appear. Until the third succeeds nothing
+    is visible in the channel, so a failure before it, or its refusal, is
+    reported as nothing posted. Only a third request that got no clear answer
+    leaves it unknown.
+    """
+    try:
+        content = image.read_bytes()
+    except OSError as exc:
+        raise SlackError(
+            f"The scorecard {image.name} could not be read: {exc}. Nothing was posted."
+        ) from exc
+    try:
+        file_id = _upload(token, scorecard_file_name(day), content, opener, sleep)
+    except SlackError as exc:
+        raise type(exc)(f"{exc} Nothing was posted.") from exc
+    completion = {
+        "files": json.dumps([{"id": file_id, "title": comment}]),
+        "channel_id": channel,
+        "initial_comment": comment,
+    }
+    try:
+        _call(token, COMPLETE_UPLOAD_URL, completion, opener, sleep, scope=_POST_SCOPE)
+    except SlackRefusal as exc:
+        raise SlackRefusal(f"{exc} Nothing was posted.") from exc
+    except SlackError as exc:
+        raise SlackError(
+            f"{exc} The scorecard for {day} may or may not have been posted: "
+            "look in the channel before posting it again."
+        ) from exc
+
+
+def _upload(
+    token: str, name: str, content: bytes, opener: Opener, sleep: Callable[[float], None]
+) -> str:
+    """Hand Slack a file's bytes; the ID to complete the upload with."""
+    ticket = _call(
+        token,
+        UPLOAD_URL_URL,
+        {"filename": name, "length": str(len(content))},
+        opener,
+        sleep,
+        scope=_POST_SCOPE,
     )
+    upload_url, file_id = ticket.get("upload_url"), ticket.get("file_id")
+    if (
+        not isinstance(file_id, str)
+        or not isinstance(upload_url, str)
+        or not _is_slack_upload_url(upload_url)
+    ):
+        raise SlackError("Slack did not say where to send the scorecard.")
+    # The upload address is its own authority: the token is not sent to it.
+    _send(urllib.request.Request(upload_url, data=content), opener, sleep)  # noqa: S310
+    return file_id
+
+
+def _is_slack_upload_url(url: str) -> bool:
+    """Whether ``url`` is an https address at slack.com: the image goes nowhere else."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    return parts.scheme == "https" and (host == "slack.com" or host.endswith(".slack.com"))
+
+
+def _call(
+    token: str,
+    url: str,
+    form: Mapping[str, str] | None,
+    opener: Opener,
+    sleep: Callable[[float], None],
+    *,
+    scope: str,
+) -> dict[str, Any]:
+    """One call of Slack's Web API: a GET, or a POST of ``form``. Its answer, if Slack said ok.
+
+    ``scope`` is the permission the call needs, named when Slack says it is missing.
+    """
+    data = None if form is None else urllib.parse.urlencode(form).encode()
+    request = urllib.request.Request(url, data=data)  # noqa: S310 - fixed https URLs
     # Unredirected: if anything answers with a redirect, the token is not sent on.
     request.add_unredirected_header("Authorization", f"Bearer {token}")
+    body = _send(request, opener, sleep)
+    try:
+        page = json.loads(body)
+    except ValueError as exc:
+        raise SlackError("Slack's answer was not valid JSON.") from exc
+    if not isinstance(page, dict) or page.get("ok") is not True:
+        error = str(page.get("error", "unknown error")) if isinstance(page, dict) else "bad answer"
+        hint = _HINTS.get(error, "").format(scope=scope)
+        raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip())
+    return page
+
+
+def _send(request: urllib.request.Request, opener: Opener, sleep: Callable[[float], None]) -> bytes:
+    """Send a request and return the body, waiting once if Slack asks for a pause."""
     for attempt in (1, 2):
         try:
             with opener(request, timeout=_TIMEOUT_SECONDS) as response:
-                body = response.read()
-            break
+                body: bytes = response.read()
+            return body
         except urllib.error.HTTPError as exc:
             if exc.code == _TOO_MANY_REQUESTS and attempt == 1:
                 sleep(_rate_limit_wait(exc))
@@ -222,15 +351,7 @@ def _get(
             raise SlackError(
                 f"Slack's answer was cut short or unreadable ({type(exc).__name__})."
             ) from exc
-    try:
-        page = json.loads(body)
-    except ValueError as exc:
-        raise SlackError("Slack's answer was not valid JSON.") from exc
-    if not isinstance(page, dict) or page.get("ok") is not True:
-        error = str(page.get("error", "unknown error")) if isinstance(page, dict) else "bad answer"
-        hint = _HINTS.get(error, "")
-        raise SlackError(f"Slack refused the request ({error}). {hint}".rstrip())
-    return page
+    raise AssertionError("unreachable: the second attempt returns or raises")
 
 
 _TOO_MANY_REQUESTS = 429
