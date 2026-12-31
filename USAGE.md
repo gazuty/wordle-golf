@@ -270,6 +270,51 @@ then ends with `Error: DATE was not recorded and needs entering by hand`.
 A scorecard that could not be posted also ends the run with 1, after the
 days were recorded, committed and pushed.
 
+## Tournament names
+
+A tournament is one round of 18 holes. When the 18th hole is recorded the
+tournament is over, and the next hole recorded is hole 1 of a new one.
+
+Give the league a word of its own in `league.json` and every tournament is
+named for the time it is played, after a classic golf tournament or the
+season:
+
+```json
+"tournament_word": "Example"
+```
+
+| Played around | Days 1-15 | Day 16 onward |
+|---------------|-----------|---------------|
+| January | The Example New Year Open | The Example Desert Classic |
+| February | The Example Pro-Am | The Example Invitational |
+| March | The Example Players Championship | The Example Match Play |
+| April | The Example Masters | The Example Heritage |
+| May | The Example Colonial | The Example PGA Championship |
+| June | The Example Memorial | The Example US Open |
+| July | The Example Scottish Open | The Example Open Championship |
+| August | The Example Playoffs | The Example Tour Championship |
+| September | The Example Walker Cup | The Example Ryder Cup |
+| October | The Example Links Championship | The Example Halloween Classic |
+| November | The Example Tour Finale | The Example Skins Game |
+| December | The Example Australian Open | The Example Christmas Classic |
+
+- "Played around" is the ninth day after the tournament's first hole, the
+  middle of a round with no days missed. A tournament that tees off on 31
+  December is the New Year Open.
+- The name is worked out from the first hole's date, so a tournament keeps
+  its name however long it takes, and two in a row never share one.
+- To choose a name yourself, give it against the date of the tournament's
+  first hole. It wins over the calendar, for that tournament only:
+
+  ```json
+  "tournament_names": { "2027-03-31": "The Example Invitational Fours" }
+  ```
+
+- The name is on each scorecard when it is written. After changing the word
+  or a chosen name, rebuild a card already written with `--regenerate DATE`.
+- Without `tournament_word` or a chosen name, every tournament is called
+  `tournament`.
+
 ## Viewing
 
 ```bash

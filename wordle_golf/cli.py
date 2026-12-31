@@ -184,7 +184,7 @@ def print_final_standings(hole: Hole) -> None:
 def record_and_report(league: League, date_value: str, attempts: dict[str, int]) -> Hole:
     """Record a hole and print its scorecard (and the result, on hole 18)."""
     hole = rounds.add_daily_score(league, date_value, attempts)
-    print(daily_text_card(hole, league.tournament), end="")
+    print(daily_text_card(hole, league.tournament_for(hole.round_start)), end="")
     if hole.completes_round:
         print_final_standings(hole)
     return hole

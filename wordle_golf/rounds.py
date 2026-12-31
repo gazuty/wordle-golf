@@ -78,7 +78,7 @@ def regenerate(league: League, date_value: str) -> Hole:
 
 
 def _write_artifacts(connection: sqlite3.Connection, league: League, hole: Hole) -> None:
-    paths, tournament = league.paths, league.tournament
+    paths, tournament = league.paths, league.tournament_for(hole.round_start)
     try:
         store.write_exports(connection, paths, league.players)
         store.write_text_atomic(
@@ -190,8 +190,13 @@ def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) ->
     image = league.paths.scorecard_png(day)
     if not image.exists():
         raise ValueError(f"There is no scorecard image for {day}: record or --regenerate it first.")
+    with store.open_db(league.paths.db_file) as connection:
+        hole = store.load_hole(connection, league.players, day)
+    if hole is None:
+        raise ValueError(f"No hole is recorded for {day}, so there is no scorecard to post.")
     played = date.fromisoformat(day)
-    comment = f"{league.tournament}: scorecard for {played.day} {played:%B %Y}"
+    tournament = league.tournament_for(hole.round_start)
+    comment = f"{tournament}: scorecard for {played.day} {played:%B %Y}"
     token = slack.read_token()
     record = league.paths.slack_post_record(day)
     begun_here = _begin_post(record)
@@ -292,15 +297,14 @@ def write_round_summary(league: League, round_start: str | None = None) -> Round
         raise ValueError(f"No holes are recorded for {wanted}.")
 
     directory = league.paths.scorecards_dir
+    tournament = league.tournament_for(start)
     images = [
         render.render_player_card(
-            player, holes, render.player_card_path(directory, player, start), league.tournament
+            player, holes, render.player_card_path(directory, player, start), tournament
         )
         for player in league.players
     ]
     images.append(
-        render.render_leaderboard(
-            holes, render.leaderboard_path(directory, start), league.tournament
-        )
+        render.render_leaderboard(holes, render.leaderboard_path(directory, start), tournament)
     )
     return RoundSummary(start, len(holes), tuple(images))
