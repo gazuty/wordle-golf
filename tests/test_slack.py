@@ -7,9 +7,12 @@ import http.client
 import io
 import json
 import subprocess
+import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from datetime import datetime
+from pathlib import Path
 from unittest import mock
 
 from tests.helpers import PLAYERS, TOURNAMENT, captured_output
@@ -231,7 +234,7 @@ class FetchMessagesTests(unittest.TestCase):
             (Opener(*endless), "more than 10,000 messages"),
             (
                 Opener(page(raw("U0000000001", "a"), cursor="x"), {"ok": False}),
-                "refused the request",
+                "not one this tool understands",
             ),
             (Opener({"ok": True}), "no list of messages"),
             (Opener(page("not a message")), "not a message"),
@@ -280,7 +283,9 @@ class FetchMessagesTests(unittest.TestCase):
             (http.client.IncompleteRead(b"{"), r"cut short or unreadable \(IncompleteRead\)"),
             (http.client.BadStatusLine("x"), "cut short or unreadable"),
             (b"<html>maintenance</html>", "not valid JSON"),
-            (b"[]", "refused the request"),
+            (b"[]", "not one this tool understands"),
+            (b'{"ok": false, "error": "invalid_auth"}', "refused the request"),
+            (b'{"ok": false, "error": "internal_error"}', "failed while handling"),
         ):
             with (
                 self.subTest(message=message),
@@ -288,6 +293,138 @@ class FetchMessagesTests(unittest.TestCase):
             ):
                 self.fetch(Opener(answer))
             self.assertNotIn(TOKEN, str(caught.exception))
+
+
+UPLOAD = "https://files.slack.com/upload/v1/made-up"
+TICKET = {"ok": True, "upload_url": UPLOAD, "file_id": "F0000000001"}
+COMMENT = "The Example Open: scorecard for 30 December 2026"
+OWN_FILE = {"name": f"wordle-golf-scorecard-{DAY}.png"}
+
+
+class PostScorecardTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.image = Path(folder.name) / "card.png"
+        self.image.write_bytes(b"PNG bytes")
+
+    def post(self, *answers):
+        opener = Opener(*answers)
+        self.slept = []
+        try:
+            slack.post_scorecard(
+                TOKEN, CHANNEL, self.image, DAY, COMMENT, opener=opener, sleep=self.slept.append
+            )
+        except slack.SlackError as exc:
+            self.assertNotIn(TOKEN, str(exc))
+            return opener, str(exc)
+        return opener, None
+
+    def test_the_image_is_sent_in_three_requests_and_the_token_only_to_slacks_api(self):
+        opener, error = self.post(TICKET, b"OK", {"ok": True})
+        self.assertIsNone(error)
+        ask, upload, complete = opener.requests
+        self.assertEqual(ask.full_url, slack.UPLOAD_URL_URL)
+        asked = urllib.parse.parse_qs(ask.data.decode())
+        self.assertEqual(asked, {"filename": [f"wordle-golf-scorecard-{DAY}.png"], "length": ["9"]})
+        self.assertEqual(ask.get_header("Authorization"), f"Bearer {TOKEN}")
+        # The bytes go to the address Slack named, without the token.
+        self.assertEqual((upload.full_url, upload.data), (UPLOAD, b"PNG bytes"))
+        self.assertIsNone(upload.get_header("Authorization"))
+        self.assertEqual(complete.full_url, slack.COMPLETE_UPLOAD_URL)
+        completed = urllib.parse.parse_qs(complete.data.decode())
+        self.assertEqual(completed["channel_id"], [CHANNEL])
+        self.assertEqual(completed["initial_comment"], [COMMENT])
+        self.assertEqual(
+            json.loads(completed["files"][0]), [{"id": "F0000000001", "title": COMMENT}]
+        )
+        self.assertEqual(complete.get_header("Authorization"), f"Bearer {TOKEN}")
+
+    def test_the_image_is_not_sent_to_an_address_outside_slack(self):
+        for address in (
+            "https://files.slack.com.example.org/upload",
+            "http://files.slack.com/upload",
+            "https://example.org/files.slack.com",
+            "https://[bad",
+            None,
+        ):
+            with self.subTest(address=address):
+                opener, error = self.post({**TICKET, "upload_url": address})
+                self.assertEqual(len(opener.requests), 1)
+                self.assertIn("Nothing was posted", error)
+
+    def test_a_last_answer_that_is_not_a_plain_refusal_leaves_it_unknown(self):
+        for answer in ({"ok": False, "error": "internal_error"}, [], {"error": "x"}, {"ok": 0}):
+            with self.subTest(answer=answer):
+                _, error = self.post(TICKET, b"OK", answer)
+                self.assertIn("may or may not have been posted", error)
+                self.assertNotIn("Nothing was posted", error)
+
+    def test_a_missing_permission_is_named(self):
+        _, error = self.post({"ok": False, "error": "missing_scope"})
+        self.assertIn("files:write", error)
+        self.assertIn("Nothing was posted.", error)
+        self.assertNotIn("may or may not", error)
+
+    def test_a_failure_of_the_last_request_leaves_it_unknown_whether_it_was_posted(self):
+        _, error = self.post(TICKET, b"OK", urllib.error.URLError("timed out"))
+        self.assertIn("Slack could not be reached: timed out.", error)
+        self.assertIn(f"The scorecard for {DAY} may or may not have been posted", error)
+
+    def test_a_failed_upload_posts_nothing(self):
+        failure = urllib.error.HTTPError(UPLOAD, 500, "x", {}, io.BytesIO())
+        self.addCleanup(failure.close)
+        opener, error = self.post(TICKET, failure)
+        self.assertEqual(len(opener.requests), 2)
+        self.assertIn("Slack answered with HTTP 500. Nothing was posted.", error)
+
+    def test_a_pause_slack_asks_for_is_honoured_once(self):
+        opener, error = self.post(too_many_requests("2"), TICKET, b"OK", {"ok": True})
+        self.assertIsNone(error)
+        self.assertEqual(len(opener.requests), 4)
+        self.assertEqual(self.slept, [2.0])
+
+    def test_a_refusal_of_the_last_request_means_nothing_was_posted(self):
+        _, error = self.post(TICKET, b"OK", {"ok": False, "error": "not_in_channel"})
+        self.assertIn("Join the channel in Slack first. Nothing was posted.", error)
+        self.assertNotIn("may or may not", error)
+
+    def test_an_image_that_cannot_be_read_is_reported_before_slack_is_asked(self):
+        self.image.unlink()
+        opener, error = self.post()
+        self.assertEqual(opener.requests, [])
+        self.assertIn("card.png could not be read", error)
+
+
+class OwnPostTests(unittest.TestCase):
+    """The tool's own scorecard posts must not look like a player's unreadable result."""
+
+    def read(self, **extra):
+        opener = Opener(page(raw(IDS["Dmitri"], COMMENT, **extra)))
+        return slack.fetch_messages(TOKEN, CHANNEL, POSTED, opener=opener)
+
+    def test_a_scorecard_this_tool_posted_is_not_an_unreadable_result(self):
+        (message,) = self.read(files=[OWN_FILE])
+        self.assertFalse(message.has_media)
+        found = slack.results_from_messages([message], USERS, 12)
+        self.assertEqual((found.shares, found.unattributed), ((), ()))
+
+    def test_a_result_posted_with_a_copy_of_a_scorecard_is_still_scored(self):
+        opener = Opener(page(raw(IDS["Bo"], "Revenge!\nWordle 2,020 3/6", files=[OWN_FILE])))
+        messages = slack.fetch_messages(TOKEN, CHANNEL, POSTED, opener=opener)
+        found = slack.results_from_messages(messages, USERS, 12)
+        self.assertEqual(found.shares, (Share("Bo", 2020, 3),))
+
+    def test_any_other_file_is_still_something_that_may_be_a_result(self):
+        for files in ([{"name": "photo.png"}], [OWN_FILE, {"name": "photo.png"}], ["odd"]):
+            with self.subTest(files=files):
+                (message,) = self.read(files=files)
+                self.assertTrue(message.has_media)
+
+    def test_a_missing_history_permission_names_the_reading_scope(self):
+        opener = Opener({"ok": False, "error": "missing_scope"})
+        with self.assertRaisesRegex(slack.SlackError, "channels:history"):
+            slack.fetch_messages(TOKEN, CHANNEL, POSTED, opener=opener)
 
 
 class ResultsFromMessagesTests(unittest.TestCase):
@@ -533,6 +670,38 @@ class CliSlackTests(SlackTestCase):
         self.assertEqual([day.date for day in plan.days], ["2026-12-31"])
         self.assertIsNone(plan.waiting)
 
+    def test_post_sends_a_saved_scorecard_to_the_channel(self):
+        self.slack("--yes")
+        with (
+            mock.patch.object(rounds.slack, "post_scorecard") as post,
+            captured_output() as (out, _),
+        ):
+            status = cli.main(["--post", DAY], league=self.league)
+        self.assertEqual(status, 0)
+        post.assert_called_once_with(
+            TOKEN,
+            CHANNEL,
+            self.paths.scorecard_png(DAY),
+            DAY,
+            f"{TOURNAMENT}: scorecard for 30 December 2026",
+        )
+        self.assertIn(f"Posted the scorecard for {DAY}", out.getvalue())
+
+    def test_post_refuses_a_day_with_no_image_and_a_league_with_no_channel(self):
+        for league, message in (
+            (self.league, "There is no scorecard image for 2026-12-30"),
+            (League(self.paths, PLAYERS, TOURNAMENT), "has no 'slack' section"),
+        ):
+            with (
+                self.subTest(message=message),
+                mock.patch.object(rounds.slack, "post_scorecard") as post,
+                captured_output() as (_, err),
+            ):
+                status = cli.main(["--post", DAY], league=league)
+                self.assertEqual(status, 1)
+                self.assertIn(message, err.getvalue())
+                post.assert_not_called()
+
     def test_the_channel_is_read_from_the_day_before_the_first_open_day(self):
         self.slack("--yes")
         self.assertEqual(self.fetched, [(TOKEN, CHANNEL, datetime(2026, 12, 29))])
@@ -752,6 +921,83 @@ class DailySlackTests(SlackTestCase):
         self.assertIn("Error: Slack refused the request (invalid_auth).", err)
         self.assertIn("Done: nothing.", err)
         self.assertIn("NOT done: scores recorded, committed, imported into Apple Photos.", err)
+
+    def posting(self, on=True):
+        """Turn posting on in the league and stand in for Slack; returns the stand-in."""
+        source = SlackSource(CHANNEL, self.league.slack.users, self.START, post_scorecards=on)
+        self.league = League(self.paths, PLAYERS, TOURNAMENT, slack=source)
+        patcher = mock.patch.object(rounds.slack, "post_scorecard")
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def two_days(self):
+        self.at("2026-12-31T22:00")
+        self.messages += [share(player, 2021, 3) for player in PLAYERS]
+
+    def test_each_recorded_days_scorecard_is_posted_oldest_first_after_the_commit(self):
+        post = self.posting()
+        post.side_effect = lambda *args: self.assertEqual(len(self.log()), 2)
+        self.two_days()
+        status, out, err = self.daily("--yes", "--skip-photos")
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(
+            post.call_args_list,
+            [
+                mock.call(
+                    TOKEN,
+                    CHANNEL,
+                    self.paths.scorecard_png(day),
+                    day,
+                    f"{TOURNAMENT}: scorecard for {words}",
+                )
+                for day, words in ((DAY, "30 December 2026"), ("2026-12-31", "31 December 2026"))
+            ],
+        )
+        self.assertIn("Posted the scorecard for 2026-12-31 in the Slack channel.", out)
+
+    def test_nothing_is_posted_unless_the_league_asks_or_when_told_not_to(self):
+        post = self.posting(on=False)
+        self.two_days()
+        self.assertEqual(self.daily("--yes", "--skip-photos")[0], 0)
+        post.assert_not_called()
+
+    def test_skip_post_posts_nothing(self):
+        post = self.posting()
+        self.assertEqual(self.daily("--yes", "--skip-photos", "--skip-post")[0], 0)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+        post.assert_not_called()
+
+    def test_nothing_is_posted_when_nothing_was_recorded(self):
+        post = self.posting()
+        self.messages = self.messages[:2]
+        self.assertEqual(self.daily("--yes", "--skip-photos")[0], 0)
+        post.assert_not_called()
+
+    def test_a_post_that_fails_is_reported_with_how_far_it_got(self):
+        post = self.posting()
+        post.side_effect = [None, slack.SlackError("Slack could not be reached: down.")]
+        self.two_days()
+        status, _, err = self.daily("--yes", "--skip-photos")
+        self.assertEqual(status, 1)
+        self.assertIn(
+            "Slack could not be reached: down. Scorecards posted before this: 2026-12-30.", err
+        )
+        self.assertIn("wordle-golf.py --post DATE", err)
+        self.assertIn("Done: scores recorded, committed.", err)
+        self.assertIn("NOT done: scorecards posted in Slack.", err)
+        # The days are recorded and committed all the same.
+        self.assertEqual(len(self.log()), 2)
+
+    def test_a_day_typed_in_by_hand_is_not_posted(self):
+        post = self.posting()
+        with captured_output():
+            status = daily.main(
+                ["--skip-tests", "--skip-push", "--skip-photos", "--date", DAY]
+                + [f"--{player.lower()}={4}" for player in PLAYERS],
+                league=self.league,
+            )
+        self.assertEqual(status, 0)
+        post.assert_not_called()
 
     def test_option_combinations(self):
         for argv, message in (

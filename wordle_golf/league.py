@@ -41,6 +41,7 @@ _RESERVED_OPTIONS = frozenset(
         "photos",
         "paste",
         "slack",
+        "post",
         "yes",
         "help",
         "h",
@@ -69,6 +70,8 @@ class SlackSource:
     start_date: str
     # Days to leave out for good: nobody played, whatever was posted then.
     skip_dates: tuple[str, ...] = ()
+    # Whether the daily run posts each recorded day's scorecard in the channel.
+    post_scorecards: bool = False
 
 
 @dataclass(frozen=True)
@@ -164,8 +167,11 @@ def validate_slack(value: object, players: Sequence[str], source: Path) -> Slack
         isinstance(day, str) and _is_iso_date(day) for day in skipped
     ):
         raise LeagueError(f"{source}: 'slack.skip_dates' must be a list of dates, YYYY-MM-DD.")
+    post = value.get("post_scorecards", False)
+    if not isinstance(post, bool):
+        raise LeagueError(f"{source}: 'slack.post_scorecards' must be true or false.")
     pairs = tuple((users[player], player) for player in players)
-    return SlackSource(channel, pairs, start, tuple(sorted(set(skipped))))
+    return SlackSource(channel, pairs, start, tuple(sorted(set(skipped))), post)
 
 
 def _is_iso_date(value: str) -> bool:

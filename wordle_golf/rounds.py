@@ -164,6 +164,19 @@ def plan_from_slack(
     return parsed, plan
 
 
+def post_scorecard_to_slack(league: League, day: str) -> None:
+    """Post the saved scorecard image for ``day`` in the league's Slack channel."""
+    source = league.slack
+    if source is None:
+        raise ValueError("league.json has no 'slack' section, so there is no channel to post in.")
+    image = league.paths.scorecard_png(day)
+    if not image.exists():
+        raise ValueError(f"There is no scorecard image for {day}: record or --regenerate it first.")
+    played = date.fromisoformat(day)
+    comment = f"{league.tournament}: scorecard for {played.day} {played:%B %Y}"
+    slack.post_scorecard(slack.read_token(), source.channel, image, day, comment)
+
+
 def recorded_dates(league: League) -> list[str]:
     """The date of every recorded hole, oldest first."""
     with store.open_db(league.paths.db_file) as connection:

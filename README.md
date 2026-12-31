@@ -150,7 +150,7 @@ wordle_golf/
   scoring.py            scoring table and input validation (no I/O)
   shares.py             Wordle results from chat text; which days are ready
   clipboard.py          read copied text, copy a scorecard image (macOS)
-  slack.py              read a Slack channel's posts (read-only, user token)
+  slack.py              read a Slack channel's posts and post scorecards (user token)
   store.py              SQLite history and the JSON exports
   commentary.py         the one-line comment on each day
   render.py             text card, daily PNG, round summary PNGs
@@ -165,7 +165,9 @@ scripts/ci.sh           the checks CI runs
 ## Known limits
 
 - Changing the players in `league.json` makes earlier history unreadable until
-  it is migrated; the tool reports this rather than guessing.
+  it is migrated; the tool reports this rather than guessing. To start again
+  with different players, keep the old data directory as an archive and
+  begin a new one.
 - Two to four players: the image layouts have room for four rows.
 - Commentary is chosen at random from the lines that fit the day.
 - PNG text has no emoji: the fonts available to Pillow draw them as empty
@@ -174,5 +176,7 @@ scripts/ci.sh           the checks CI runs
   works anywhere).
 - `--paste` reads text, not screenshots: you copy the messages and paste the
   scorecard back yourself.
-- `--slack` only reads. It posts nothing to the channel, and it sees a
-  channel's top-level posts, not replies inside threads.
+- `--slack` sees a channel's top-level posts, not replies inside threads. It
+  posts nothing unless the league turns on `post_scorecards` or you run
+  `--post`, and then only the scorecard images, under the token owner's
+  name.

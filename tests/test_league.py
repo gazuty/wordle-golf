@@ -17,6 +17,19 @@ def slack(**changes):
     return {"players": ["Zed", "Amy"], "slack": {**section, **changes}}
 
 
+class ReservedOptionTests(unittest.TestCase):
+    def test_every_one_word_option_of_both_commands_is_refused_as_a_player_name(self):
+        # A player's name becomes an option; one that matched an option of the
+        # tool's own would make every command fail while building its parser.
+        for parser in (cli.build_parser(()), daily.build_parser(())):
+            for action in parser._actions:
+                for option in action.option_strings:
+                    word = option.lstrip("-")
+                    if "-" not in word:
+                        with self.subTest(option=option):
+                            self.assertIn(word, league._RESERVED_OPTIONS)
+
+
 class LoadLeagueTests(TempRepoTestCase):
     def write(self, content):
         text = content if isinstance(content, str) else json.dumps(content)
@@ -38,6 +51,9 @@ class LoadLeagueTests(TempRepoTestCase):
         self.assertEqual(source.users, (("W0000000001", "Zed"), ("U0000000002", "Amy")))
         self.assertEqual(source.start_date, "2027-01-01")
         self.assertEqual(source.skip_dates, ())
+        self.assertFalse(source.post_scorecards)
+        self.write(slack(post_scorecards=True))
+        self.assertTrue(league.load_league(self.paths.root).slack.post_scorecards)
         self.write(slack(skip_dates=["2027-01-09", "2027-01-05", "2027-01-09"]))
         self.assertEqual(
             league.load_league(self.paths.root).slack.skip_dates, ("2027-01-05", "2027-01-09")
@@ -110,6 +126,7 @@ class LoadLeagueTests(TempRepoTestCase):
             (slack(start_date=None), "'slack.start_date' must be a date"),
             (slack(skip_dates="2027-01-05"), "'slack.skip_dates' must be a list of dates"),
             (slack(skip_dates=["5 Jan"]), "'slack.skip_dates' must be a list of dates"),
+            (slack(post_scorecards="yes"), "'slack.post_scorecards' must be true or false"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Bob": ["B"]}}, "who is not a player"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": "A"}}, "must be a list of names"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": [""]}}, "must be a list of names"),

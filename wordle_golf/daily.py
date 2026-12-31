@@ -29,6 +29,7 @@ REAL_DATA_TEST_VARIABLE = "WORDLE_GOLF_TEST_REAL_DATA"
 
 
 RECORDING_STEP = "scores recorded"
+POSTING_STEP = "scorecards posted in Slack"
 
 
 class StepFailed(RuntimeError):
@@ -72,6 +73,11 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
     parser.add_argument("--skip-tests", action="store_true", help="Skip the unit tests")
     parser.add_argument("--skip-commit", action="store_true", help="Do not commit (or push)")
     parser.add_argument("--skip-push", action="store_true", help="Do not push after the commit")
+    parser.add_argument(
+        "--skip-post",
+        action="store_true",
+        help="With --slack: do not post the scorecards in the Slack channel",
+    )
     parser.add_argument(
         "--skip-photos", action="store_true", help="Do not import the scorecard into Apple Photos"
     )
@@ -158,6 +164,20 @@ def commit_results(paths: Paths, dates: Sequence[str]) -> None:
     run_command(["git", "add", "--", *files], cwd=paths.root)
     message = f"Add Wordle Golf results for {', '.join(dates)}"
     run_command(["git", "commit", "-m", message, "--", *files], cwd=paths.root)
+
+
+def post_scorecards(league: League, dates: Sequence[str]) -> None:
+    """Post each recorded day's scorecard, oldest first, saying how far it got on a failure."""
+    for position, day in enumerate(dates):
+        try:
+            rounds.post_scorecard_to_slack(league, day)
+        except cli.USER_ERRORS as exc:
+            posted = ", ".join(dates[:position]) or "none"
+            raise StepFailed(
+                f"{exc} Scorecards posted before this: {posted}. To post one later: "
+                f"wordle-golf.py --post DATE."
+            ) from exc
+        print(f"Posted the scorecard for {day} in the Slack channel.")
 
 
 def push_results(paths: Paths) -> None:
@@ -254,12 +274,19 @@ def build_steps(
     def share() -> None:
         import_to_photos([paths.scorecard_png(date_value) for date_value in recorded])
 
+    def post() -> None:
+        post_scorecards(league, recorded)
+
+    # Posting is for the league that asked for it, and only for days read from
+    # the channel: a day typed in by hand may be a correction nobody should see twice.
+    posting = args.slack and league.slack is not None and league.slack.post_scorecards
     return [
         ("unit tests", not args.skip_tests, run_tests),
         (RECORDING_STEP, True, record),
         ("committed", not args.skip_commit, commit),
         ("pushed", not (args.skip_commit or args.skip_push), lambda: push_results(paths)),
         ("imported into Apple Photos", not args.skip_photos, share),
+        (POSTING_STEP, posting and not args.skip_post, post),
     ]
 
 

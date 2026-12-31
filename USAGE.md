@@ -108,9 +108,10 @@ question could not be answered.
 ## Recording from Slack
 
 `--slack` reads the league's channel itself. No bot joins the channel: the
-tool uses a token for your own Slack account and can only read. Each post
-carries its author's Slack user ID, so results are credited by ID, and a post
-by anyone outside the league is ignored.
+tool uses a token for your own Slack account. Each post carries its author's
+Slack user ID, so results are credited by ID, and a post by anyone outside
+the league is ignored. It only reads, unless you turn on posting the
+scorecards back (below) or run `--post`.
 
 ### Setting it up (once)
 
@@ -125,6 +126,7 @@ by anyone outside the league is ignored.
        user:
          - channels:history
          - groups:history
+         - files:write   # only for posting the scorecards back
    settings:
      org_deploy_enabled: false
      socket_mode_enabled: false
@@ -149,6 +151,58 @@ by anyone outside the league is ignored.
      so the first run does not turn months of history into holes.
    - `skip_dates` (optional): days to leave out for good, whatever was
      posted then. Use it for a stopped day that nobody actually played.
+   - `post_scorecards` (optional, `true` or `false`): whether the daily run
+     posts each recorded day's scorecard in the channel. Off unless set.
+
+### Posting the scorecards back
+
+With `"post_scorecards": true`, `daily-run.py --slack` ends by posting the
+scorecard image of each day it recorded, oldest first, in the channel. The
+posts appear under your own name, because the token is yours. The app needs
+the `files:write` permission: add it under **OAuth & Permissions**, install
+the app again, and store the token again if Slack shows a new one.
+
+- Only days read from the channel are posted, never a day typed in by hand.
+- `--skip-post` leaves posting out for one run.
+- `wordle-golf.py --post DATE` posts a saved scorecard on its own, for a day
+  entered by hand or after a failed post.
+- If Slack fails at the last moment, the error says the scorecard may or may
+  not have been posted. Look in the channel before posting it again.
+- A run posts only the days it recorded itself. A later run does not retry
+  a post that failed or was never reached: use `--post DATE`.
+- The tool recognises its own scorecard posts by their file name and does
+  not mistake them for a player's image. To remove one, delete the whole
+  message, not only the file.
+
+### Running it on a schedule (macOS)
+
+A launchd agent can run the daily command a few times a day. A day is
+recorded as soon as every player has posted, and otherwise at its cutoff, so
+running more often only makes the scorecard appear sooner. A sketch of
+`~/Library/LaunchAgents/NAME.plist` (use full paths):
+
+```xml
+<key>ProgramArguments</key>
+<array>
+  <string>/path/to/wordle-golf/.venv/bin/python</string>
+  <string>/path/to/wordle-golf/daily-run.py</string>
+  <string>--slack</string><string>--yes</string><string>--skip-photos</string>
+</array>
+<key>StartCalendarInterval</key>
+<array>
+  <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>10</integer></dict>
+  <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>10</integer></dict>
+</array>
+<key>StandardOutPath</key><string>/path/to/wordle-golf.log</string>
+<key>StandardErrorPath</key><string>/path/to/wordle-golf.log</string>
+```
+
+The job reads the token from the login Keychain, so the Mac must be logged
+in. launchd does not read your shell profile: if the data directory is set
+with `WORDLE_GOLF_DATA`, give it under `EnvironmentVariables` too. Players
+in other time zones play each puzzle on their own date: raise `grace_hours`
+(24 covers every time zone west of yours) so their posts arrive before the
+cutoff.
 
 ### Using it
 
@@ -191,6 +245,8 @@ ready days or there was nothing ready, and 1 when something needs you: the
 channel or the Keychain could not be read, or a day was stopped. Ready days
 before a stopped day are still recorded, committed and pushed first; the run
 then ends with `Error: DATE was not recorded and needs entering by hand`.
+A scorecard that could not be posted also ends the run with 1, after the
+days were recorded, committed and pushed.
 
 ## Viewing
 
@@ -228,6 +284,8 @@ In order:
    Git repository
 4. `git push` from there
 5. import the day's PNG into Apple Photos
+6. with `--slack`, if the league has `post_scorecards` on: post each recorded
+   day's scorecard in the Slack channel
 
 `daily-run.py --slack` takes the scores from the league's Slack channel (see
 "Recording from Slack") and otherwise behaves like `--paste` below, without
@@ -247,7 +305,7 @@ NOT done: scores recorded for 2026-12-31, committed, pushed, imported into Apple
 ```
 
 Skip steps with `--skip-tests`, `--skip-commit` (which also skips the push),
-`--skip-push` and `--skip-photos`.
+`--skip-push`, `--skip-photos` and, with `--slack`, `--skip-post`.
 
 The run stops at the first step that fails and prints two lines, for example:
 
@@ -262,11 +320,12 @@ duplicate.
 
 | NOT done | Finish with |
 |----------|-------------|
-| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text (or `--slack` again): recorded days are left alone |
+| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos, posting in Slack), then run `daily-run.py --paste` again with the same text (or `--slack` again): recorded days are left alone |
 | scorecard files written for DATE | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |
 | imported into Apple Photos | drag `scorecards/DATE.png` into Photos |
+| scorecards posted in Slack | look in the channel for what is already there, then `.venv/bin/python wordle-golf.py --post DATE` for each recorded day that is missing |
 
 Later daily runs commit only their own date's files, so a day finished by hand
 must be committed by hand too.

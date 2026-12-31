@@ -13,6 +13,7 @@
       "Aj": "U0000000003",
       "Bo": "U0000000004"
     },
-    "start_date": "2027-01-01"
+    "start_date": "2027-01-01",
+    "post_scorecards": false
   }
 }
