@@ -54,13 +54,13 @@ How it reads the text:
   that player's message: the time on the next line, or on the same line after
   a tab or at least two spaces, or in brackets. Any other line with a clock
   time in it might be the start of someone else's message, so a result below
-  it has no known author and the preview says `Could not tell who posted`.
+  it has no known author and the preview says `Seen but not scored`.
   This also catches a player's own message that mentions a time ("see you at
   8:30") above their result: enter that day by hand.
 - Only the game's own share line, alone on its line, is scored. A result
   with other words around it ("Finally! Wordle 2,020 4/6", or one player
   quoting another) or typed by hand ("wordle #2020: 4/6") is listed as
-  `Could not tell who posted`.
+  `Seen but not scored`.
 - Text copied with no times at all has no message boundaries, so a result
   counts only when the player's name is the line directly above it.
 - What the text cannot show, so check the preview for these:
@@ -105,6 +105,93 @@ order), then paste again for the rest.
 the question. `--paste -` reads standard input and needs `--yes`, because the
 question could not be answered.
 
+## Recording from Slack
+
+`--slack` reads the league's channel itself. No bot joins the channel: the
+tool uses a token for your own Slack account and can only read. Each post
+carries its author's Slack user ID, so results are credited by ID, and a post
+by anyone outside the league is ignored.
+
+### Setting it up (once)
+
+1. At `https://api.slack.com/apps?new_app=1` choose **From a manifest**, pick
+   the workspace, and paste:
+
+   ```yaml
+   display_information:
+     name: Wordle Golf
+   oauth_config:
+     scopes:
+       user:
+         - channels:history
+         - groups:history
+   settings:
+     org_deploy_enabled: false
+     socket_mode_enabled: false
+     token_rotation_enabled: false
+   ```
+
+2. **Install to Workspace**, then copy the **User OAuth Token** (`xoxp-...`)
+   from **OAuth & Permissions**. The app-level token (`xapp-...`) is not used.
+3. Store the token in the macOS Keychain. The command asks for it, so it is
+   never in your shell history:
+
+   ```bash
+   security add-generic-password -s wordle-golf-slack -a "$USER" -w
+   ```
+
+   Elsewhere, set `WORDLE_GOLF_SLACK_TOKEN`. The token is a secret: it never
+   goes in `league.json` or any repository.
+4. Add a `slack` section to `league.json` (see `league.example.json`):
+   - `channel`: the channel's ID, at the bottom of the channel's About tab;
+   - `users`: every player's Slack user ID (a profile's "Copy member ID");
+   - `start_date`: the first puzzle day to collect. Older posts are ignored,
+     so the first run does not turn months of history into holes.
+   - `skip_dates` (optional): days to leave out for good, whatever was
+     posted then. Use it for a stopped day that nobody actually played.
+
+### Using it
+
+```bash
+.venv/bin/python wordle-golf.py --slack         # preview, then ask
+.venv/bin/python daily-run.py --slack --yes     # for a scheduled job
+```
+
+The preview, the cutoff, `(no post)`, `STOPPED` and `Waiting` work as
+described under "Recording from a chat", with these differences:
+
+- The channel is read from the latest recorded hole (or the start date)
+  onward, all of it or not at all: if Slack cannot be read, nothing is
+  recorded and the error says why.
+- A player's post that reads like a result without being the game's own
+  share line ("Finally! Wordle 2,020 4/6") is listed as `Seen but not
+  scored: NAME wrote: ...`. So is a player's post with a score or a Wordle
+  grid in it that cannot be read as a result, and a player's image or
+  forwarded message, which may be a screenshot of one.
+- Such a post counts towards the day it was posted, and towards each
+  earlier day whose cutoff had not passed, except a day the same message
+  gives a result for. If any player has no result for a day with such a
+  post, the day is stopped for you to enter by hand instead of scoring
+  them X.
+- Slack's preview of a link is not treated as an image.
+- A free Slack workspace hides older history. If part of the period to read
+  is hidden, nothing is recorded and the error says so.
+- A share line is credited to whoever posted it. A player who posts someone
+  else's share line, alone on its line, is credited with it.
+- A day nobody posted for is passed over once its cutoff has gone, even with
+  `--yes`, because the whole channel was read. It is still shown in the
+  preview. Until its cutoff it waits like any other day.
+- A player who never posts is scored X every day once the cutoff passes. Take
+  them out of `players` (see "Known limits" in the README first) if they
+  are not playing.
+- Only top-level posts are seen; a result posted as a reply in a thread is not.
+
+Run on a schedule, `daily-run.py --slack --yes` exits 0 when it recorded the
+ready days or there was nothing ready, and 1 when something needs you: the
+channel or the Keychain could not be read, or a day was stopped. Ready days
+before a stopped day are still recorded, committed and pushed first; the run
+then ends with `Error: DATE was not recorded and needs entering by hand`.
+
 ## Viewing
 
 ```bash
@@ -142,6 +229,10 @@ In order:
 4. `git push` from there
 5. import the day's PNG into Apple Photos
 
+`daily-run.py --slack` takes the scores from the league's Slack channel (see
+"Recording from Slack") and otherwise behaves like `--paste` below, without
+touching the clipboard.
+
 `daily-run.py --paste` takes the scores from copied chat messages instead of
 the player options (see "Recording from a chat"). It records every day that is
 ready, commits them together in one commit, imports each scorecard into
@@ -171,7 +262,7 @@ duplicate.
 
 | NOT done | Finish with |
 |----------|-------------|
-| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text: recorded days are left alone |
+| scores recorded for DATE (other days done) | finish the days under "Done" by hand as below (commit, push, Photos), then run `daily-run.py --paste` again with the same text (or `--slack` again): recorded days are left alone |
 | scorecard files written for DATE | `.venv/bin/python wordle-golf.py --regenerate DATE`, then the commit below |
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |

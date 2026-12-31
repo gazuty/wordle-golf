@@ -14,10 +14,11 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
-from wordle_golf import cli, rounds
+from wordle_golf import cli, rounds, shares
 from wordle_golf.league import League
 from wordle_golf.photos import import_to_photos
 from wordle_golf.scoring import parse_date, today_string
@@ -58,7 +59,15 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         "'-' reads standard input) instead of the player options. Records every day that is ready.",
     )
     parser.add_argument(
-        "--yes", action="store_true", help="With --paste: record without asking for confirmation"
+        "--slack",
+        action="store_true",
+        help="Take the results from the league's Slack channel instead of the player options. "
+        "Records every day that is ready.",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --paste or --slack: record without asking for confirmation",
     )
     parser.add_argument("--skip-tests", action="store_true", help="Skip the unit tests")
     parser.add_argument("--skip-commit", action="store_true", help="Do not commit (or push)")
@@ -158,15 +167,29 @@ def push_results(paths: Paths) -> None:
 Step = tuple[str, bool, Callable[[], None]]
 
 
+@dataclass
+class Progress:
+    """What the recording step set out to do and did, for the steps and summary after it."""
+
+    # Each date the step meant to record, and each one that reached the
+    # database: both are kept up to date even when the step then fails.
+    planned: list[str] = field(default_factory=list)
+    recorded: list[str] = field(default_factory=list)
+    # Days --slack could not score and left for hand entry.
+    stops: list[shares.Stopped] = field(default_factory=list)
+
+
 def check_arguments(
     parser: argparse.ArgumentParser, args: argparse.Namespace, given: dict[str, int], players: int
 ) -> None:
-    """Scores come either from the player options or from --paste, never a mixture."""
-    if args.paste is not None:
+    """Scores come from the player options, --paste or --slack: one of them, never a mixture."""
+    if args.paste is not None and args.slack:
+        parser.error("--paste and --slack cannot be used together.")
+    if args.paste is not None or args.slack:
         if given or args.date:
-            parser.error("--paste takes the dates and scores from the chat text.")
+            parser.error("--paste and --slack take the dates and scores from the posts.")
     elif len(given) != players:
-        parser.error("Give every player's score, or use --paste.")
+        parser.error("Give every player's score, or use --paste or --slack.")
     cli.check_paste_arguments(args, parser)
 
 
@@ -193,25 +216,27 @@ def dates_recorded_since(
 
 
 def build_steps(
-    args: argparse.Namespace,
-    league: League,
-    given: dict[str, int],
-    recorded: list[str],
-    planned: list[str],
+    args: argparse.Namespace, league: League, given: dict[str, int], progress: Progress
 ) -> list[Step]:
     """The steps in order, as (name in the summary, whether to run it, the step).
 
-    The recording step fills ``recorded`` with each date it records and
-    ``planned`` with each date it set out to, including when it then fails;
-    the later steps act on every recorded date.
+    The recording step fills in ``progress``; the later steps act on every
+    recorded date.
     """
+    recorded, planned, stops = progress.recorded, progress.planned, progress.stops
     paths = league.paths
 
     def record() -> None:
         before = rounds.recorded_dates(league)
         reached: list[str] = []
         try:
-            if args.paste is None:
+            if args.slack:
+                _, stopped = cli.record_from_slack(
+                    league, assume_yes=args.yes, planned=planned, reached=reached
+                )
+                if stopped is not None:
+                    stops.append(stopped)
+            elif args.paste is None:
                 date_value = args.date or yesterday_string()
                 planned.append(date_value)
                 cli.record_and_report(league, date_value, given)
@@ -262,8 +287,9 @@ def recording_failure_summary(
     return f"{RECORDING_STEP} for {', '.join(recorded)}", not_done
 
 
-def run_steps(steps: list[Step], recorded: list[str], planned: list[str], league: League) -> int:
+def run_steps(steps: list[Step], progress: Progress, league: League) -> int:
     """Run the wanted steps in order, stopping at the first failure with a summary."""
+    recorded, planned = progress.recorded, progress.planned
     done: list[str] = []
     for position, (name, wanted, step) in enumerate(steps):
         if not wanted:
@@ -290,7 +316,7 @@ def run_steps(steps: list[Step], recorded: list[str], planned: list[str], league
         done.append(name)
         if name == RECORDING_STEP:
             if not recorded:
-                # --paste found no day that is ready, or the answer was no:
+                # --paste or --slack found no day that is ready, or the answer was no:
                 # there is nothing to commit, push or share.
                 return 0
             cli.print_leaderboard(league)
@@ -319,10 +345,14 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
             print("Done: nothing.", file=sys.stderr)
             return 1
 
-    recorded: list[str] = []
-    planned: list[str] = []
-    steps = build_steps(args, league, given, recorded, planned)
-    status = run_steps(steps, recorded, planned, league)
+    progress = Progress()
+    status = run_steps(build_steps(args, league, given, progress), progress, league)
+    recorded, stops = progress.recorded, progress.stops
+    if status == 0 and stops:
+        # Everything that could be done was done, but a day is waiting for a
+        # person: a scheduled run must not report that as success.
+        print(f"Error: {cli.needs_attention(stops[0])}", file=sys.stderr)
+        status = 1
     if recorded and args.paste is not None:
         # Whatever happened to the later steps, the scorecard can still be posted.
         cli.copy_scorecard_for_pasting(league, recorded[-1])

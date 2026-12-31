@@ -4,5 +4,15 @@
   "grace_hours": 12,
   "chat_names": {
     "Dmitri": ["Dmitri K"]
+  },
+  "slack": {
+    "channel": "C0123456789",
+    "users": {
+      "Dmitri": "U0000000001",
+      "Cara": "U0000000002",
+      "Aj": "U0000000003",
+      "Bo": "U0000000004"
+    },
+    "start_date": "2027-01-01"
   }
 }

@@ -207,9 +207,9 @@ class DailyRunTests(TempRepoTestCase):
     def test_bad_arguments_are_usage_errors(self):
         for argv, message in (
             (["--dmitri", "4"], "Give every player's score, or use --paste"),
-            (["--paste", *SCORES], "--paste takes the dates and scores"),
-            (["--paste", "--date", DATE], "--paste takes the dates and scores"),
-            ([*SCORES, "--yes"], "--yes only applies to --paste"),
+            (["--paste", *SCORES], "--paste and --slack take the dates and scores"),
+            (["--paste", "--date", DATE], "--paste and --slack take the dates and scores"),
+            ([*SCORES, "--yes"], "--yes only applies to --paste and --slack"),
             (["--date", "24-03-2026", *SCORES], "YYYY-MM-DD"),
             (["--dmitri", "0", "--cara", "3", "--aj", "5", "--bo", "X"], "1-7 or X"),
         ):

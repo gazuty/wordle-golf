@@ -216,7 +216,17 @@ class ParseChatTextTests(unittest.TestCase):
 
 
 class PlanDaysTests(unittest.TestCase):
-    def plan(self, found, now, recorded=(), grace=12.0, unattributed=()):
+    def plan(
+        self,
+        found,
+        now,
+        *,
+        recorded=(),
+        grace=12.0,
+        unattributed=(),
+        complete_from=None,
+        not_played=(),
+    ):
         return shares.plan_days(
             found,
             PLAYERS,
@@ -224,7 +234,39 @@ class PlanDaysTests(unittest.TestCase):
             now=datetime.fromisoformat(now),
             grace_hours=grace,
             unattributed=unattributed,
+            complete_from=complete_from,
+            not_played=not_played,
         )
+
+    def test_a_day_taken_out_of_play_does_not_hold_up_a_later_ready_day(self):
+        found = self.day(2021, Dmitri=4, Cara=4, Aj=3, Bo=2)  # 2026-12-31, everyone posted
+        # The 30th is empty and still inside its grace period: the 31st waits for it.
+        plan = self.plan(found, "2026-12-31T09:00", complete_from=DAY)
+        self.assertEqual((plan.days, plan.waiting.date), ((), DAY))
+        # Taken out of play, the 30th is neither waited for nor planned.
+        plan = self.plan(found, "2026-12-31T09:00", complete_from=DAY, not_played=[DAY])
+        self.assertEqual([day.date for day in plan.days], ["2026-12-31"])
+        self.assertIsNone(plan.waiting)
+
+    def test_with_a_complete_source_an_empty_day_waits_for_its_own_cutoff(self):
+        everyone = {"Dmitri": 4, "Cara": 4, "Aj": 3, "Bo": 2}
+        found = self.day(2021, **everyone)  # 2026-12-31; nothing for the 29th or 30th
+        start = "2026-12-29"
+        # The 29th is past its cutoff and empty: not a hole. The 30th still has time.
+        plan = self.plan(found, "2026-12-31T09:00", complete_from=start)
+        self.assertEqual(plan.days, ())
+        self.assertEqual(plan.waiting.date, DAY)
+        self.assertEqual(plan.waiting.missing, PLAYERS)
+        # Once the 30th's cutoff passes, both empty days are passed over and said so.
+        plan = self.plan(found, "2026-12-31T12:00", complete_from=start)
+        self.assertEqual([day.date for day in plan.days], ["2026-12-31"])
+        self.assertEqual(plan.skipped, ("2026-12-29", DAY))
+        # A recorded hole after the start date takes over as the starting point.
+        plan = self.plan(found, "2026-12-31T12:00", recorded=["2026-12-29"], complete_from=start)
+        self.assertEqual(plan.skipped, (DAY,))
+        # Without the promise of completeness nothing is known about the gap.
+        plan = self.plan(found, "2026-12-31T09:00")
+        self.assertEqual(([day.date for day in plan.days], plan.waiting), (["2026-12-31"], None))
 
     def day(self, puzzle, **attempts):
         return [Share(player, puzzle, value) for player, value in attempts.items()]
@@ -346,7 +388,9 @@ class PlanDaysTests(unittest.TestCase):
         plan = self.plan(found, "2027-01-02T09:00", unattributed=[visitor, nobody])
         self.assertEqual([day.date for day in plan.days], ["2026-12-28"])
         self.assertEqual(plan.stopped.date, "2026-12-29")
-        self.assertIn("may belong to Dmitri, Cara, Aj or Bo", plan.stopped.reason)
+        self.assertIn(
+            "and Dmitri, Cara, Aj and Bo have no result for the day.", plan.stopped.reason
+        )
 
         maybe_bo = Unattributed("Wordle 2,020 1/6", DAY)
         plan = self.plan(found, "2027-01-02T09:00", unattributed=[maybe_bo])
@@ -354,7 +398,10 @@ class PlanDaysTests(unittest.TestCase):
         self.assertEqual(
             plan.stopped,
             shares.Stopped(
-                DAY, "a result has no known author, and it may belong to Bo.", ("2026-12-29",)
+                DAY,
+                "a post that may be a result could not be scored, "
+                "and Bo has no result for the day.",
+                ("2026-12-29",),
             ),
         )
         # Before the cutoff the day simply waits.
