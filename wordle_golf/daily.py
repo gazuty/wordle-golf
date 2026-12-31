@@ -170,14 +170,14 @@ def post_scorecards(league: League, dates: Sequence[str]) -> None:
     """Post each recorded day's scorecard, oldest first, saying how far it got on a failure."""
     for position, day in enumerate(dates):
         try:
-            rounds.post_scorecard_to_slack(league, day)
+            outcome = cli.post_and_report(league, day)
         except cli.USER_ERRORS as exc:
             posted = ", ".join(dates[:position]) or "none"
             raise StepFailed(
                 f"{exc} Scorecards posted before this: {posted}. To post one later: "
                 f"wordle-golf.py --post DATE."
             ) from exc
-        print(f"Posted the scorecard for {day} in the Slack channel.")
+        print(outcome)
 
 
 def push_results(paths: Paths) -> None:

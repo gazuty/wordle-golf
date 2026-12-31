@@ -164,8 +164,14 @@ def plan_from_slack(
     return parsed, plan
 
 
-def post_scorecard_to_slack(league: League, day: str) -> None:
-    """Post the saved scorecard image for ``day`` in the league's Slack channel."""
+def post_scorecard_to_slack(league: League, day: str) -> bool:
+    """Post the saved scorecard image for ``day`` in the league's Slack channel, once.
+
+    The channel is read first. If the day's scorecard is already there,
+    nothing is posted and the answer is False; if the channel cannot be read,
+    nothing is posted and the error says so. A scorecard is never posted on
+    the strength of not having looked.
+    """
     source = league.slack
     if source is None:
         raise ValueError("league.json has no 'slack' section, so there is no channel to post in.")
@@ -173,8 +179,22 @@ def post_scorecard_to_slack(league: League, day: str) -> None:
     if not image.exists():
         raise ValueError(f"There is no scorecard image for {day}: record or --regenerate it first.")
     played = date.fromisoformat(day)
+    token = slack.read_token()
+    # A scorecard is posted after its day is recorded, so never before the day
+    # itself; a day earlier allows for a clock set to another time zone since.
+    since = datetime.combine(played - timedelta(days=1), time.min)
+    try:
+        in_channel = slack.fetch_messages(token, source.channel, since)
+    except slack.SlackError as exc:
+        raise slack.SlackError(
+            f"{exc} The channel could not be checked for the scorecard for {day}, "
+            "so it was not posted."
+        ) from exc
+    if any(day in message.scorecards for message in in_channel):
+        return False
     comment = f"{league.tournament}: scorecard for {played.day} {played:%B %Y}"
-    slack.post_scorecard(slack.read_token(), source.channel, image, day, comment)
+    slack.post_scorecard(token, source.channel, image, day, comment)
+    return True
 
 
 def recorded_dates(league: League) -> list[str]:

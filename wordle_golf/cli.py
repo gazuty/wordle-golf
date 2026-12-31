@@ -459,6 +459,16 @@ def run_slack(league: League, *, assume_yes: bool) -> None:
         raise ValueError(needs_attention(stopped))
 
 
+def post_and_report(league: League, day: str) -> str:
+    """Post a day's scorecard unless the channel already has it; what happened, in a line."""
+    if rounds.post_scorecard_to_slack(league, day):
+        return f"Posted the scorecard for {day} in the Slack channel."
+    return (
+        f"The scorecard for {day} is already in the Slack channel: not posted again. "
+        "To replace it, delete that message in Slack first."
+    )
+
+
 def run_round_summary(league: League, round_start: str | None, *, photos: bool) -> None:
     summary = rounds.write_round_summary(league, round_start)
     for image in summary.images:
@@ -480,8 +490,7 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: Leagu
         if holes:
             copy_scorecard_for_pasting(league, holes[-1].date)
     elif args.post is not None:
-        rounds.post_scorecard_to_slack(league, args.post)
-        print(f"Posted the scorecard for {args.post} in the Slack channel.")
+        print(post_and_report(league, args.post))
     elif args.leaderboard:
         print_leaderboard(league)
     elif args.scorecard is not None:

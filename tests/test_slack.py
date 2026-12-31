@@ -406,6 +406,7 @@ class OwnPostTests(unittest.TestCase):
     def test_a_scorecard_this_tool_posted_is_not_an_unreadable_result(self):
         (message,) = self.read(files=[OWN_FILE])
         self.assertFalse(message.has_media)
+        self.assertEqual(message.scorecards, (DAY,))
         found = slack.results_from_messages([message], USERS, 12)
         self.assertEqual((found.shares, found.unattributed), ((), ()))
 
@@ -420,6 +421,7 @@ class OwnPostTests(unittest.TestCase):
             with self.subTest(files=files):
                 (message,) = self.read(files=files)
                 self.assertTrue(message.has_media)
+                self.assertEqual(message.scorecards, (DAY,) if OWN_FILE in files else ())
 
     def test_a_missing_history_permission_names_the_reading_scope(self):
         opener = Opener({"ok": False, "error": "missing_scope"})
@@ -686,6 +688,46 @@ class CliSlackTests(SlackTestCase):
             f"{TOURNAMENT}: scorecard for 30 December 2026",
         )
         self.assertIn(f"Posted the scorecard for {DAY}", out.getvalue())
+
+    def post(self, day=DAY):
+        with mock.patch.object(rounds.slack, "post_scorecard") as post, captured_output() as output:
+            status = cli.main(["--post", day], league=self.league)
+        return status, post, output[0].getvalue(), output[1].getvalue()
+
+    def test_a_scorecard_already_in_the_channel_is_not_posted_again(self):
+        self.slack("--yes")
+        # Whoever posted it, and whatever else the message holds.
+        already = Message(VISITOR, "again", POSTED, scorecards=("2026-12-29", DAY))
+        self.messages = [*self.messages, already]
+        status, post, out, _ = self.post()
+        self.assertEqual(status, 0)
+        post.assert_not_called()
+        self.assertIn(f"The scorecard for {DAY} is already in the Slack channel: not posted", out)
+
+    def test_another_days_scorecard_in_the_channel_does_not_stop_the_post(self):
+        self.slack("--yes")
+        self.messages = [*self.messages, Message(VISITOR, "", POSTED, scorecards=("2026-12-29",))]
+        status, post, _, _ = self.post()
+        self.assertEqual(status, 0)
+        post.assert_called_once()
+
+    def test_the_channel_is_checked_from_the_day_before_the_scorecards_day(self):
+        self.slack("--yes")
+        self.fetched.clear()
+        self.post()
+        self.assertEqual(self.fetched, [(TOKEN, CHANNEL, datetime(2026, 12, 29))])
+
+    def test_if_the_channel_cannot_be_checked_nothing_is_posted(self):
+        self.slack("--yes")
+        self.messages = slack.SlackError("Slack could not be reached: down.")
+        status, post, _, err = self.post()
+        self.assertEqual(status, 1)
+        post.assert_not_called()
+        self.assertIn(
+            f"down. The channel could not be checked for the scorecard for {DAY}, "
+            "so it was not posted.",
+            err,
+        )
 
     def test_post_refuses_a_day_with_no_image_and_a_league_with_no_channel(self):
         for league, message in (
@@ -954,6 +996,15 @@ class DailySlackTests(SlackTestCase):
             ],
         )
         self.assertIn("Posted the scorecard for 2026-12-31 in the Slack channel.", out)
+
+    def test_a_day_whose_scorecard_is_already_in_the_channel_is_passed_over(self):
+        post = self.posting()
+        self.two_days()
+        self.messages.append(Message(IDS["Dmitri"], "", POSTED, scorecards=(DAY,)))
+        status, out, err = self.daily("--yes", "--skip-photos")
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual([call.args[3] for call in post.call_args_list], ["2026-12-31"])
+        self.assertIn(f"The scorecard for {DAY} is already in the Slack channel", out)
 
     def test_nothing_is_posted_unless_the_league_asks_or_when_told_not_to(self):
         post = self.posting(on=False)

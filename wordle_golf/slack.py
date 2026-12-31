@@ -86,6 +86,8 @@ class Message:
     posted: datetime  # local time
     # An image, file or forwarded message came with it: content this tool cannot read.
     has_media: bool = False
+    # The days whose scorecards, as this tool posts them, are in the message.
+    scorecards: tuple[str, ...] = ()
 
 
 _READ_SCOPE = "channels:history (or groups:history for a private channel)"
@@ -94,7 +96,7 @@ _POST_SCOPE = "files:write (add it to the app, then install the app again)"
 # The file name of a scorecard this tool posted. A message made only of such
 # files is the tool's own post, not something a player posted in place of a
 # result.
-_OWN_FILE = re.compile(r"wordle-golf-scorecard-\d{4}-\d{2}-\d{2}\.png")
+_OWN_FILE = re.compile(r"wordle-golf-scorecard-(\d{4}-\d{2}-\d{2})\.png")
 
 
 def scorecard_file_name(day: str) -> str:
@@ -211,14 +213,18 @@ def _message(raw: object) -> Message | None:
         raise SlackError("Slack sent a message without a readable time.") from exc
     # A scorecard this tool posted is not a player's unreadable result. Only
     # the file is discounted: whatever the message says is still read.
-    has_media = any(not _is_own_scorecard(file) for file in raw.get("files") or []) or any(
+    days = [_own_scorecard_day(file) for file in raw.get("files") or []]
+    has_media = any(day is None for day in days) or any(
         not _is_link_preview(attachment) for attachment in raw.get("attachments") or []
     )
-    return Message(raw["user"], str(raw.get("text") or ""), posted, has_media)
+    scorecards = tuple(day for day in days if day is not None)
+    return Message(raw["user"], str(raw.get("text") or ""), posted, has_media, scorecards)
 
 
-def _is_own_scorecard(file: object) -> bool:
-    return isinstance(file, dict) and bool(_OWN_FILE.fullmatch(str(file.get("name") or "")))
+def _own_scorecard_day(file: object) -> str | None:
+    """The day of a scorecard this tool posted, from its file name; None for any other file."""
+    named = _OWN_FILE.fullmatch(str(file.get("name") or "")) if isinstance(file, dict) else None
+    return named.group(1) if named else None
 
 
 def _is_link_preview(attachment: object) -> bool:
@@ -272,8 +278,8 @@ def post_scorecard(
         raise SlackRefusal(f"{exc} Nothing was posted.") from exc
     except SlackError as exc:
         raise SlackError(
-            f"{exc} The scorecard for {day} may or may not have been posted: "
-            "look in the channel before posting it again."
+            f"{exc} The scorecard for {day} may or may not have been posted. "
+            "Posting it again is safe: the channel is checked first."
         ) from exc
 
 
