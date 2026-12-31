@@ -138,8 +138,11 @@ def plan_from_slack(
         first_open = max(first_open, date.fromisoformat(recorded[-1]) + timedelta(days=1))
     # A puzzle's day begins up to a day earlier here for players further east.
     oldest = datetime.combine(first_open - timedelta(days=1), time.min)
+    # The clock is read before the channel: a cutoff that passes while Slack
+    # is answering must not count against someone who posted in that time.
+    now = now or datetime.now()  # puzzle days follow the local clock
     messages = (fetch or slack.fetch_messages)(slack.read_token(), source.channel, oldest)
-    found = slack.results_from_messages(messages, dict(source.users))
+    found = slack.results_from_messages(messages, dict(source.users), league.grace_hours)
     parsed = shares.ParsedText(
         tuple(share for share in found.shares if share.date >= source.start_date),
         tuple(result for result in found.unattributed if result.date >= source.start_date),
@@ -150,7 +153,7 @@ def plan_from_slack(
         recorded_dates=set(recorded),
         unattributed=parsed.unattributed,
         complete_from=source.start_date,
-        now=now or datetime.now(),  # puzzle days follow the local clock
+        now=now,
         grace_hours=league.grace_hours,
     )
     return parsed, plan

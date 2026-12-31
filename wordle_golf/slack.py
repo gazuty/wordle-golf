@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from wordle_golf import shares
@@ -145,6 +145,13 @@ def fetch_messages(
         if cursor:
             parameters["cursor"] = cursor
         page = _get(token, parameters, opener, sleep)
+        if page.get("is_limited"):
+            # A free workspace hides older messages: what came back is not everything.
+            raise SlackError(
+                f"Slack is hiding part of the channel's history since {oldest:%Y-%m-%d} "
+                "(the workspace's plan limit). Nothing was read: enter the older days by "
+                "hand, or move 'start_date' in league.json forward."
+            )
         raw_messages = page.get("messages")
         if not isinstance(raw_messages, list):
             raise SlackError("Slack's answer had no list of messages.")
@@ -163,14 +170,30 @@ def fetch_messages(
 
 def _message(raw: object) -> Message | None:
     """A person's message from Slack's JSON; None for one with no author (a bot, a notice)."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("user"), str):
+    if not isinstance(raw, dict):
+        raise SlackError("Slack sent something that is not a message.")
+    if not isinstance(raw.get("user"), str):
         return None
     try:
         posted = datetime.fromtimestamp(float(raw["ts"]))
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         raise SlackError("Slack sent a message without a readable time.") from exc
-    has_media = bool(raw.get("files")) or bool(raw.get("attachments"))
+    has_media = bool(raw.get("files")) or any(
+        not _is_link_preview(attachment) for attachment in raw.get("attachments") or []
+    )
     return Message(raw["user"], str(raw.get("text") or ""), posted, has_media)
+
+
+def _is_link_preview(attachment: object) -> bool:
+    """Whether an attachment is only Slack's preview of a link in the message's own text.
+
+    A forwarded message is also an attachment, and its content is not in the
+    text, so it is not treated as a preview.
+    """
+    if not isinstance(attachment, dict):
+        return False
+    forwarded = attachment.get("is_share") or attachment.get("is_msg_unfurl")
+    return not forwarded and bool(attachment.get("from_url") or attachment.get("original_url"))
 
 
 def _get(
@@ -222,15 +245,21 @@ def _rate_limit_wait(error: urllib.error.HTTPError) -> float:
 
 
 def results_from_messages(
-    messages: Sequence[Message], users: Mapping[str, str]
+    messages: Sequence[Message], users: Mapping[str, str], grace_hours: float
 ) -> shares.ParsedText:
     """The Wordle results in ``messages``; ``users`` maps a Slack user ID to a player.
 
     A message from anyone else is ignored: its author is known, and is not in
-    the league. A player's line that reads like a result without being the
-    game's own share line is reported, never scored and never ignored. So is
-    a player's image or forwarded message with no result in its text: it may
-    be a screenshot of one. It is filed under the day it was posted.
+    the league. Only the game's own share line is scored. Anything else of a
+    player's that may be a result is reported, never scored and never
+    ignored, so that its day is stopped rather than its author scored X:
+
+    - a line that reads like a result ("wordle #2020: 4/6"), filed under its
+      puzzle's day;
+    - a message with a score or a Wordle grid in it but nothing readable as a
+      result, or with an image or forwarded message (perhaps a screenshot).
+      Its puzzle is unknown, so it is filed under the day it was posted, and
+      under the day before as well while that day was still open.
     """
     found: dict[shares.Share, None] = {}
     unscored: list[shares.Unattributed] = []
@@ -238,18 +267,44 @@ def results_from_messages(
         player = users.get(message.user)
         if player is None:
             continue
-        scored_before = len(found)
-        own: list[shares.Unattributed] = []
+        scored: dict[shares.Share, None] = {}
+        near_misses: list[shares.Unattributed] = []
         for raw_line in message.text.splitlines():
-            shares.collect_result(raw_line.strip(), player, found, own)
+            shares.collect_result(raw_line.strip(), player, scored, near_misses)
+        found.update(scored)
         unscored.extend(
-            shares.Unattributed(f"{player} wrote: {result.line}", result.date) for result in own
+            shares.Unattributed(f"{player} wrote: {result.line}", result.date)
+            for result in near_misses
         )
-        if message.has_media and len(found) == scored_before and not own:
-            unscored.append(
-                shares.Unattributed(
-                    f"{player} posted an image or forwarded message at {message.posted:%H:%M}",
-                    message.posted.date().isoformat(),
-                )
-            )
+        if scored or near_misses:
+            continue
+        if message.has_media:
+            what = "posted an image or forwarded message"
+        elif _SCORE_OR_GRID.search(message.text):
+            what = "posted something that may be a result"
+        else:
+            continue
+        unscored.extend(
+            shares.Unattributed(f"{player} {what} at {message.posted:%H:%M}", day)
+            for day in _days_it_may_be_for(message.posted, grace_hours)
+        )
     return shares.ParsedText(tuple(found), tuple(unscored))
+
+
+# A score ("4/6", "X / 6") or a row of a Wordle grid: five squares, as emoji or
+# as the names Slack returns. Connections rows have four, in other colours.
+_WORDLE_SQUARE = (
+    r"(?::(?:black|white)_large_square:|:large_(?:yellow|green)_square:"
+    r"|[\u2b1b\u2b1c\U0001f7e8\U0001f7e9]\ufe0f?)"
+)
+_SCORE_OR_GRID = re.compile(rf"(?<![\w/])[1-6xX]\s*/\s*6(?![\w/])|(?:{_WORDLE_SQUARE}\s*){{5}}")
+
+
+def _days_it_may_be_for(posted: datetime, grace_hours: float) -> list[str]:
+    """The puzzle days a post of unknown puzzle may belong to, oldest first."""
+    today = posted.date()
+    days = [today.isoformat()]
+    yesterday = today - timedelta(days=1)
+    if posted < shares.cutoff_for(yesterday.isoformat(), grace_hours):
+        days.insert(0, yesterday.isoformat())
+    return days

@@ -42,6 +42,16 @@ def share(player, puzzle, result, *, hard=False):
     return said(player, f"Wordle {puzzle:,} {result}/6{star}\n\n{GRID}")
 
 
+# The fields Slack gives the preview of a pasted link.
+LINK_PREVIEW = {
+    "from_url": "https://example.org/x",
+    "original_url": "https://example.org/x",
+    "title": "A page",
+    "text": "Its summary",
+    "thumb_url": "https://example.org/x.png",
+}
+
+
 def raw(user, text, **extra):
     """A message as Slack's API returns it."""
     return {"user": user, "text": text, "ts": f"{POSTED.timestamp():.6f}", **extra}
@@ -175,7 +185,14 @@ class FetchMessagesTests(unittest.TestCase):
                 raw("U0000000002", "Wordle 2,020 4/6"),
                 {"subtype": "bot_message", "text": "Wordle 2,020 1/6", "ts": "1.0"},
                 raw("U0000000001", None, files=[{"id": "F1"}]),
-                raw("U0000000003", "fwd", attachments=[{"text": "Wordle 2,020 2/6"}]),
+                raw(
+                    "U0000000003",
+                    "fwd",
+                    attachments=[{"text": "Wordle 2,020 2/6", "is_share": True}],
+                ),
+                # Slack's own preview of a link in the text is not content of its own.
+                raw("U0000000004", "https://example.org/x", attachments=[LINK_PREVIEW]),
+                raw("U0000000004", "see", attachments=[LINK_PREVIEW, {"text": "forwarded"}]),
             )
         )
         self.assertEqual(
@@ -184,6 +201,8 @@ class FetchMessagesTests(unittest.TestCase):
                 Message("U0000000002", "Wordle 2,020 4/6", POSTED),
                 Message("U0000000001", "", POSTED, has_media=True),
                 Message("U0000000003", "fwd", POSTED, has_media=True),
+                Message("U0000000004", "https://example.org/x", POSTED),
+                Message("U0000000004", "see", POSTED, has_media=True),
             ],
         )
         request = opener.requests[0]
@@ -215,6 +234,9 @@ class FetchMessagesTests(unittest.TestCase):
                 "refused the request",
             ),
             (Opener({"ok": True}), "no list of messages"),
+            (Opener(page("not a message")), "not a message"),
+            # A free workspace hiding older posts: what came back is not everything.
+            (Opener({**page(raw("U0000000001", "a")), "is_limited": True}), "hiding part of"),
             (Opener({"ok": True, "messages": None}), "no list of messages"),
             (Opener(page({"user": "U0000000001", "text": "a"})), "without a readable time"),
         ):
@@ -276,7 +298,7 @@ class ResultsFromMessagesTests(unittest.TestCase):
             said("Cara", f"Connections\nPuzzle #1298\n{GRID}"),
             said("Dmitri", f"Tricky one!\nWordle 2,020 X/6\n\n{GRID}"),
         ]
-        parsed = slack.results_from_messages(messages, USERS)
+        parsed = slack.results_from_messages(messages, USERS, 12)
         self.assertEqual(
             parsed.shares, (Share("Aj", 2020, 3), Share("Cara", 2020, 4), Share("Dmitri", 2020, 7))
         )
@@ -287,8 +309,9 @@ class ResultsFromMessagesTests(unittest.TestCase):
             said(VISITOR, "Wordle 2,020 1/6"),
             said(VISITOR, "wordle 2020: 2/6"),
             said(VISITOR, "", media=True),
+            said(VISITOR, "4/6 today"),
         ]
-        parsed = slack.results_from_messages(messages, USERS)
+        parsed = slack.results_from_messages(messages, USERS, 12)
         self.assertEqual((parsed.shares, parsed.unattributed), ((), ()))
 
     def test_a_players_near_miss_is_reported_with_their_name_not_scored(self):
@@ -297,7 +320,7 @@ class ResultsFromMessagesTests(unittest.TestCase):
             said("Cara", "wordle #2020: 3/6"),
             said("Aj", "Bo got Wordle 2,019 2/6 yesterday"),
         ]
-        parsed = slack.results_from_messages(messages, USERS)
+        parsed = slack.results_from_messages(messages, USERS, 12)
         self.assertEqual(parsed.shares, ())
         self.assertEqual(
             parsed.unattributed,
@@ -308,25 +331,64 @@ class ResultsFromMessagesTests(unittest.TestCase):
             ),
         )
 
-    def test_a_players_image_may_be_a_result_so_it_is_reported_under_its_day(self):
-        late = datetime(2026, 12, 31, 13, 30)
+    def test_a_players_image_may_be_a_result_so_it_is_reported_under_the_days_it_may_be_for(self):
+        afternoon = datetime(2026, 12, 31, 13, 30)
+        image = "posted an image or forwarded message"
         messages = [
+            # 08:05: the day before is still open (its cutoff is noon), so it may be for either.
             said("Bo", "", media=True),
-            said("Cara", "look at this", media=True, posted=late),
-            # Media beside a result the text already gives adds nothing.
+            said("Cara", "look at this", media=True, posted=afternoon),
+            # Media beside a result the text already gives adds nothing, even
+            # when that result was seen before.
+            said("Aj", "Wordle 2,020 3/6"),
             said("Aj", "Wordle 2,020 3/6", media=True),
             said("Dmitri", "wordle 2020 4/6", media=True),
         ]
-        parsed = slack.results_from_messages(messages, USERS)
+        parsed = slack.results_from_messages(messages, USERS, 12)
         self.assertEqual(parsed.shares, (Share("Aj", 2020, 3),))
         self.assertEqual(
             parsed.unattributed,
             (
-                Unattributed("Bo posted an image or forwarded message at 08:05", DAY),
-                Unattributed("Cara posted an image or forwarded message at 13:30", "2026-12-31"),
+                Unattributed(f"Bo {image} at 08:05", "2026-12-29"),
+                Unattributed(f"Bo {image} at 08:05", DAY),
+                Unattributed(f"Cara {image} at 13:30", "2026-12-31"),
                 Unattributed("Dmitri wrote: wordle 2020 4/6", DAY),
             ),
         )
+        # With no grace period the day before closed at midnight.
+        parsed = slack.results_from_messages(messages[:1], USERS, 0)
+        self.assertEqual([result.date for result in parsed.unattributed], [DAY])
+
+    def test_a_score_or_grid_the_patterns_cannot_read_is_still_reported(self):
+        grid = ":black_large_square:" * 2 + ":large_yellow_square:" + ":large_green_square:" * 2
+        evening = datetime(2026, 12, 30, 19, 0)
+        for text in (
+            "Wordle 2,020 in 4/6",
+            "Wordle 2,020 :tada: 4/6",
+            "Wordle 2,020\n4/6",
+            "got it, x / 6 :(",
+            grid,
+            "⬛⬛🟨🟩🟩\n🟩🟩🟩🟩🟩",
+        ):
+            with self.subTest(text=text):
+                parsed = slack.results_from_messages([said("Bo", text, posted=evening)], USERS, 12)
+                self.assertEqual(parsed.shares, ())
+                self.assertEqual(
+                    parsed.unattributed,
+                    (Unattributed("Bo posted something that may be a result at 19:00", DAY),),
+                )
+
+    def test_other_games_and_ordinary_talk_are_not_mistaken_for_results(self):
+        connections = ":large_purple_square:" * 4 + "\n" + ":large_yellow_square:" * 4
+        for text in (
+            f"Connections\nPuzzle #1298\n{connections}",
+            "that wordle was hard",
+            "back at 4/60 or 14/6, call 1/6/2027",
+            "https://example.org/4/6/",
+        ):
+            with self.subTest(text=text):
+                parsed = slack.results_from_messages([said("Bo", text)], USERS, 12)
+                self.assertEqual((parsed.shares, parsed.unattributed), ((), ()))
 
 
 class SlackTestCase(PasteTestCase):
@@ -435,7 +497,7 @@ class CliSlackTests(SlackTestCase):
         status, out, err = self.slack("--yes")
         self.assertEqual(status, 1)
         self.assertIn("Seen but not scored: Bo wrote: Finally! Wordle 2,020 4/6 (2026-12-30)", out)
-        self.assertIn("STOPPED at 2026-12-30: a result could not be scored", out)
+        self.assertIn("STOPPED at 2026-12-30: a post that may be a result could not be scored", out)
         self.assertIn("cannot be scored from the channel's posts. Enter that day by hand.", err)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
@@ -471,6 +533,23 @@ class CliSlackTests(SlackTestCase):
         status, out, _ = self.slack("--yes")
         self.assertEqual(status, 1)
         self.assertIn("Seen but not scored: Bo posted an image or forwarded message", out)
+        self.assertEqual(rounds.recorded_dates(self.league), [])
+
+    def test_the_cutoff_is_judged_by_the_clock_before_the_channel_was_read(self):
+        # Slack answers slowly and noon passes meanwhile. Bo may have posted
+        # in that time, after the page that would hold his post was read.
+        self.messages = self.messages[:3]
+        self.at("2026-12-31T11:59")
+        real_fetch = rounds.slack.fetch_messages
+
+        def slow_fetch(*args):
+            self.at("2026-12-31T12:01")
+            return real_fetch(*args)
+
+        with mock.patch.object(rounds.slack, "fetch_messages", slow_fetch):
+            status, out, _ = self.slack("--yes")
+        self.assertEqual(status, 0)
+        self.assertIn("Waiting: 2026-12-30 has no post yet from Bo.", out)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
     def test_ready_days_are_recorded_and_a_stopped_day_still_ends_in_failure(self):

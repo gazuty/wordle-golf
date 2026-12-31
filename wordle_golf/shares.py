@@ -352,12 +352,15 @@ def _unsafe_to_score(
     if has_unknown and absent:
         # The result may be theirs. With every player accounted for, a result
         # of unknown author is a visitor's and changes nothing.
-        return f"a result could not be scored, and it may belong to {_any_of(absent)}."
+        return (
+            f"a post that may be a result could not be scored, and {_all_of(absent)} "
+            f"{'has' if len(absent) == 1 else 'have'} no result for the day."
+        )
     return None
 
 
-def _any_of(names: Sequence[str]) -> str:
-    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+def _all_of(names: Sequence[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _skipped_dates(latest: str | None, planned: Sequence[str]) -> tuple[str, ...]:

@@ -132,7 +132,7 @@ class CliPasteTests(PasteTestCase):
         status, out, err = self.paste(text=text, answers=["y"])
         self.assertEqual(status, 1)
         self.assertIn("Seen but not scored: Wordle 2,020 2/6 (2026-12-30)", out)
-        self.assertIn("STOPPED at 2026-12-30: a result could not be scored", out)
+        self.assertIn("STOPPED at 2026-12-30: a post that may be a result could not be scored", out)
         self.assertIn("Nothing was recorded: 2026-12-30 cannot be scored from this text", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
 
@@ -398,8 +398,8 @@ class DailyPasteTests(PasteTestCase):
         status, out, err = self.daily("--yes", text=text)
         self.assertEqual(status, 1)
         self.assertIn("Done: nothing.", err)
-        self.assertIn("STOPPED at 2026-12-30: a result could not be scored", out)
-        self.assertIn("it may belong to Bo.", out)
+        self.assertIn("STOPPED at 2026-12-30: a post that may be a result could not be scored", out)
+        self.assertIn("and Bo has no result for the day.", out)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
     def test_any_failure_after_the_database_reports_the_missing_scorecards(self):

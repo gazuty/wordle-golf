@@ -367,7 +367,9 @@ class PlanDaysTests(unittest.TestCase):
         plan = self.plan(found, "2027-01-02T09:00", unattributed=[visitor, nobody])
         self.assertEqual([day.date for day in plan.days], ["2026-12-28"])
         self.assertEqual(plan.stopped.date, "2026-12-29")
-        self.assertIn("may belong to Dmitri, Cara, Aj or Bo", plan.stopped.reason)
+        self.assertIn(
+            "and Dmitri, Cara, Aj and Bo have no result for the day.", plan.stopped.reason
+        )
 
         maybe_bo = Unattributed("Wordle 2,020 1/6", DAY)
         plan = self.plan(found, "2027-01-02T09:00", unattributed=[maybe_bo])
@@ -375,7 +377,10 @@ class PlanDaysTests(unittest.TestCase):
         self.assertEqual(
             plan.stopped,
             shares.Stopped(
-                DAY, "a result could not be scored, and it may belong to Bo.", ("2026-12-29",)
+                DAY,
+                "a post that may be a result could not be scored, "
+                "and Bo has no result for the day.",
+                ("2026-12-29",),
             ),
         )
         # Before the cutoff the day simply waits.
