@@ -168,16 +168,18 @@ def commit_results(paths: Paths, dates: Sequence[str]) -> None:
 
 def post_scorecards(league: League, dates: Sequence[str]) -> None:
     """Post each recorded day's scorecard, oldest first, saying how far it got on a failure."""
-    for position, day in enumerate(dates):
+    posted: list[str] = []
+    for day in dates:
         try:
-            outcome = cli.post_and_report(league, day)
+            was_posted = rounds.post_scorecard_to_slack(league, day)
         except cli.USER_ERRORS as exc:
-            posted = ", ".join(dates[:position]) or "none"
             raise StepFailed(
-                f"{exc} Scorecards posted before this: {posted}. To post one later: "
-                f"wordle-golf.py --post DATE."
+                f"{exc} Scorecards posted before this: {', '.join(posted) or 'none'}. "
+                f"To post one later: wordle-golf.py --post DATE."
             ) from exc
-        print(outcome)
+        if was_posted:
+            posted.append(day)
+        print(cli.post_outcome(day, posted=was_posted))
 
 
 def push_results(paths: Paths) -> None:

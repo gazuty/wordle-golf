@@ -370,6 +370,7 @@ class PostScorecardTests(unittest.TestCase):
         _, error = self.post(TICKET, b"OK", urllib.error.URLError("timed out"))
         self.assertIn("Slack could not be reached: timed out.", error)
         self.assertIn(f"The scorecard for {DAY} may or may not have been posted", error)
+        self.assertIn("wait, then look in the channel", error)
 
     def test_a_failed_upload_posts_nothing(self):
         failure = urllib.error.HTTPError(UPLOAD, 500, "x", {}, io.BytesIO())
@@ -689,10 +690,89 @@ class CliSlackTests(SlackTestCase):
         )
         self.assertIn(f"Posted the scorecard for {DAY}", out.getvalue())
 
-    def post(self, day=DAY):
-        with mock.patch.object(rounds.slack, "post_scorecard") as post, captured_output() as output:
-            status = cli.main(["--post", day], league=self.league)
+    def post(self, *options, fails_with=None):
+        with (
+            mock.patch.object(rounds.slack, "post_scorecard", side_effect=fails_with) as post,
+            captured_output() as output,
+        ):
+            try:
+                status = cli.main(["--post", DAY, *options], league=self.league)
+            except SystemExit as exc:
+                status = exc.code
         return status, post, output[0].getvalue(), output[1].getvalue()
+
+    def test_after_an_uncertain_post_a_second_is_refused_until_the_channel_shows_it(self):
+        self.slack("--yes")
+        uncertain = slack.PostUncertain("Slack could not be reached: timed out.")
+        self.assertEqual(self.post(fails_with=uncertain)[0], 1)
+        # Slack may not show the post yet: the channel alone would let it through.
+        status, post, _, err = self.post()
+        self.assertEqual(status, 1)
+        post.assert_not_called()
+        self.assertIn(f"Posting the scorecard for {DAY} was already begun (", err)
+        self.assertIn("Nothing was posted. Look in the channel in a few minutes", err)
+        self.assertIn(f"wordle-golf.py --post {DAY} --again", err)
+        # Once it shows, there is nothing to do, with or without the override.
+        self.messages = [*self.messages, Message(IDS["Dmitri"], "", POSTED, scorecards=(DAY,))]
+        for options in ((), ("--again",)):
+            status, post, out, _ = self.post(*options)
+            self.assertEqual(status, 0)
+            post.assert_not_called()
+            self.assertIn("already in the Slack channel", out)
+
+    def test_again_posts_when_a_person_has_seen_that_it_never_arrived(self):
+        self.slack("--yes")
+        self.post(fails_with=slack.PostUncertain("no clear answer"))
+        status, post, out, _ = self.post("--again")
+        self.assertEqual(status, 0)
+        post.assert_called_once()
+        self.assertIn(f"Posted the scorecard for {DAY}", out)
+        # And that post, too, counts as begun.
+        status, post, _, _ = self.post()
+        self.assertEqual(status, 1)
+        post.assert_not_called()
+
+    def test_a_post_that_certainly_failed_can_simply_be_tried_again(self):
+        self.slack("--yes")
+        for failure in (
+            slack.SlackRefusal("Slack refused the request (not_in_channel). Nothing was posted."),
+            slack.SlackError("Slack answered with HTTP 500. Nothing was posted."),
+        ):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.post(fails_with=failure)[0], 1)
+                self.assertFalse(self.paths.slack_post_record(DAY).exists())
+                status, post, _, _ = self.post()
+                self.assertEqual(status, 0)
+                post.assert_called_once()
+                self.paths.slack_post_record(DAY).unlink()
+
+    def test_a_run_that_finds_another_posting_the_same_day_posts_nothing(self):
+        self.slack("--yes")
+        record = self.paths.slack_post_record(DAY)
+        record.parent.mkdir(parents=True)
+        record.write_text("2026-12-31 12:10\n", encoding="utf-8")
+        status, post, _, err = self.post()
+        self.assertEqual(status, 1)
+        post.assert_not_called()
+        self.assertIn("was already begun (2026-12-31 12:10)", err)
+        # The other run's note is not this run's to remove.
+        self.assertTrue(record.exists())
+
+    def test_the_caption_alone_shows_a_scorecard_is_already_there(self):
+        # Slack can return a file without its name.
+        self.slack("--yes")
+        caption = f"{TOURNAMENT}: scorecard for 30 December 2026"
+        self.messages = [*self.messages, Message(IDS["Dmitri"], caption, POSTED, has_media=True)]
+        status, post, out, _ = self.post()
+        self.assertEqual(status, 0)
+        post.assert_not_called()
+        self.assertIn("already in the Slack channel", out)
+
+    def test_again_only_goes_with_post(self):
+        with captured_output() as (_, err), self.assertRaises(SystemExit) as stopped:
+            cli.main(["--leaderboard", "--again"], league=self.league)
+        self.assertEqual(stopped.exception.code, 2)
+        self.assertIn("--again only applies to --post", err.getvalue())
 
     def test_a_scorecard_already_in_the_channel_is_not_posted_again(self):
         self.slack("--yes")
@@ -728,6 +808,8 @@ class CliSlackTests(SlackTestCase):
             "so it was not posted.",
             err,
         )
+        # Nothing was sent, so nothing stands in the way of the next try.
+        self.assertFalse(self.paths.slack_post_record(DAY).exists())
 
     def test_post_refuses_a_day_with_no_image_and_a_league_with_no_channel(self):
         for league, message in (
@@ -1005,6 +1087,26 @@ class DailySlackTests(SlackTestCase):
         self.assertEqual((status, err), (0, ""))
         self.assertEqual([call.args[3] for call in post.call_args_list], ["2026-12-31"])
         self.assertIn(f"The scorecard for {DAY} is already in the Slack channel", out)
+
+    def test_a_day_already_in_the_channel_is_not_listed_as_posted_by_this_run(self):
+        post = self.posting()
+        post.side_effect = slack.SlackError("Slack answered with HTTP 500. Nothing was posted.")
+        self.two_days()
+        self.messages.append(Message(IDS["Dmitri"], "", POSTED, scorecards=(DAY,)))
+        status, _, err = self.daily("--yes", "--skip-photos")
+        self.assertEqual(status, 1)
+        self.assertIn("Scorecards posted before this: none.", err)
+
+    def test_the_daily_run_does_not_post_a_day_another_run_has_begun_posting(self):
+        post = self.posting()
+        record = self.paths.slack_post_record(DAY)
+        record.parent.mkdir(parents=True)
+        record.write_text("2026-12-30 21:00\n", encoding="utf-8")
+        status, _, err = self.daily("--yes", "--skip-photos")
+        self.assertEqual(status, 1)
+        post.assert_not_called()
+        self.assertIn("was already begun (2026-12-30 21:00)", err)
+        self.assertIn("NOT done: scorecards posted in Slack.", err)
 
     def test_nothing_is_posted_unless_the_league_asks_or_when_told_not_to(self):
         post = self.posting(on=False)

@@ -167,11 +167,28 @@ the app again, and store the token again if Slack shows a new one.
 - `wordle-golf.py --post DATE` posts a saved scorecard on its own, for a day
   entered by hand or after a failed post.
 - If Slack fails at the last moment, the error says the scorecard may or may
-  not have been posted. `--post DATE` is safe to run then: it looks first.
-- A scorecard is posted once. Before every post, by the daily run or by
-  `--post`, the channel is read: if that day's scorecard is already there it
-  is not posted again, and if the channel cannot be read nothing is posted.
-  To replace a scorecard, delete its message in Slack and post again.
+  not have been posted. Wait a few minutes and look in the channel. Running
+  `--post DATE` then is safe: it refuses while the answer is unknown.
+- Two rules keep a scorecard from being posted twice, by the daily run or
+  by `--post`:
+  - The channel is read first. If that day's scorecard is already there
+    (as a top-level post, by its file name or its caption) it is not posted
+    again, and if the channel cannot be read nothing is posted.
+  - Before anything is sent, a note that posting has begun is written to
+    `data/slack-posts/DATE` in the data directory. While the note exists and
+    the channel does not show the scorecard, posting is refused: Slack can
+    take a few minutes to show a post, and another run may be posting at
+    that moment. The note is removed only when it is certain that nothing
+    was posted.
+- If a post is refused for that reason and the scorecard still has not
+  appeared after a few minutes, `wordle-golf.py --post DATE --again` posts
+  it. The channel is still read first.
+- To replace a scorecard, delete its message in Slack, then use
+  `--post DATE --again`.
+- The notes are per computer. Keep `data/slack-posts/` out of Git (add it to
+  the data directory's `.gitignore`); the daily run never commits it.
+- A day whose part of the channel's history Slack hides (a free workspace
+  hides older posts) cannot be checked, so it cannot be posted by the tool.
 - A run posts only the days it recorded itself. A later run does not retry
   a post that failed or was never reached: use `--post DATE`.
 - The tool recognises its own scorecard posts by their file name and does
@@ -329,7 +346,7 @@ duplicate.
 | committed | in the data directory: `git add data scorecards/DATE.txt scorecards/DATE.png && git commit -m "Add Wordle Golf results for DATE"` |
 | pushed | `git push` in the data directory |
 | imported into Apple Photos | drag `scorecards/DATE.png` into Photos |
-| scorecards posted in Slack | `.venv/bin/python wordle-golf.py --post DATE` for each recorded day (a scorecard already in the channel is not posted again) |
+| scorecards posted in Slack | `.venv/bin/python wordle-golf.py --post DATE` for each recorded day (a scorecard already in the channel, or one whose posting was begun, is not posted again) |
 
 Later daily runs commit only their own date's files, so a day finished by hand
 must be committed by hand too.

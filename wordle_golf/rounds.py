@@ -164,13 +164,24 @@ def plan_from_slack(
     return parsed, plan
 
 
-def post_scorecard_to_slack(league: League, day: str) -> bool:
+def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) -> bool:
     """Post the saved scorecard image for ``day`` in the league's Slack channel, once.
 
-    The channel is read first. If the day's scorecard is already there,
-    nothing is posted and the answer is False; if the channel cannot be read,
-    nothing is posted and the error says so. A scorecard is never posted on
-    the strength of not having looked.
+    Two things stand in the way of a second copy:
+
+    - The channel is read first. If the day's scorecard is already there,
+      nothing is posted and the answer is False; if the channel cannot be
+      read, nothing is posted and the error says so.
+    - A record that posting was begun is made in the data directory before
+      anything is sent, and only one run can make it. The channel alone is
+      not enough: Slack may show a post minutes after accepting it, and a
+      second run may start while the first is still sending. While the
+      record exists and the channel does not show the scorecard, posting is
+      refused. The record is removed only when it is certain nothing was
+      posted.
+
+    ``again`` overrides the record, for a person who has looked in the
+    channel; the channel is still read first.
     """
     source = league.slack
     if source is None:
@@ -179,22 +190,60 @@ def post_scorecard_to_slack(league: League, day: str) -> bool:
     if not image.exists():
         raise ValueError(f"There is no scorecard image for {day}: record or --regenerate it first.")
     played = date.fromisoformat(day)
-    token = slack.read_token()
-    # A scorecard is posted after its day is recorded, so never before the day
-    # itself; a day earlier allows for a clock set to another time zone since.
-    since = datetime.combine(played - timedelta(days=1), time.min)
-    try:
-        in_channel = slack.fetch_messages(token, source.channel, since)
-    except slack.SlackError as exc:
-        raise slack.SlackError(
-            f"{exc} The channel could not be checked for the scorecard for {day}, "
-            "so it was not posted."
-        ) from exc
-    if any(day in message.scorecards for message in in_channel):
-        return False
     comment = f"{league.tournament}: scorecard for {played.day} {played:%B %Y}"
-    slack.post_scorecard(token, source.channel, image, day, comment)
+    token = slack.read_token()
+    record = league.paths.slack_post_record(day)
+    begun_here = _begin_post(record)
+    # From here the record is this run's to remove, but only on proof that
+    # nothing was posted. One left by another run is never touched.
+    try:
+        # A scorecard is posted after its day is recorded, so never before the
+        # day itself; a day earlier allows for a clock in another time zone.
+        since = datetime.combine(played - timedelta(days=1), time.min)
+        try:
+            in_channel = slack.fetch_messages(token, source.channel, since)
+        except slack.SlackError as exc:
+            raise slack.SlackError(
+                f"{exc} The channel could not be checked for the scorecard for {day}, "
+                "so it was not posted."
+            ) from exc
+        # The file name is the sign; the caption stands in where Slack gives
+        # a file without its name.
+        if any(day in seen.scorecards or seen.text.strip() == comment for seen in in_channel):
+            return False
+        if not begun_here and not again:
+            raise ValueError(
+                f"Posting the scorecard for {day} was already begun ({_when(record)}) and the "
+                "channel does not show it. It may still be on its way, or another run may be "
+                "posting it now. Nothing was posted. Look in the channel in a few minutes; if "
+                f"it is still missing, run: wordle-golf.py --post {day} --again"
+            )
+        slack.post_scorecard(token, source.channel, image, day, comment)
+    except slack.PostUncertain:
+        raise  # it may be in the channel: the record stays
+    except Exception:
+        if begun_here:
+            record.unlink(missing_ok=True)
+        raise
     return True
+
+
+def _begin_post(record: Path) -> bool:
+    """Note that a post is being made. False if the note is already there: only one run makes it."""
+    record.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with record.open("x", encoding="utf-8") as note:
+            note.write(f"{datetime.now():%Y-%m-%d %H:%M}\n")
+    except FileExistsError:
+        return False
+    return True
+
+
+def _when(record: Path) -> str:
+    try:
+        return record.read_text(encoding="utf-8").strip() or "time not noted"
+    except OSError:
+        return "time not noted"
 
 
 def recorded_dates(league: League) -> list[str]:

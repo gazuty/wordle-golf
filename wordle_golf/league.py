@@ -42,6 +42,7 @@ _RESERVED_OPTIONS = frozenset(
         "paste",
         "slack",
         "post",
+        "again",
         "yes",
         "help",
         "h",

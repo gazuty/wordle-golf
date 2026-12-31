@@ -75,6 +75,10 @@ class SlackError(RuntimeError):
     """
 
 
+class PostUncertain(SlackError):
+    """The request that makes a post visible got no clear answer: it may have been posted."""
+
+
 class SlackRefusal(SlackError):
     """Slack answered, and the answer was no: the request had no effect."""
 
@@ -255,7 +259,7 @@ def post_scorecard(
     bytes, then say where it is to appear. Until the third succeeds nothing
     is visible in the channel, so a failure before it, or its refusal, is
     reported as nothing posted. Only a third request that got no clear answer
-    leaves it unknown.
+    leaves it unknown, and that alone raises ``PostUncertain``.
     """
     try:
         content = image.read_bytes()
@@ -277,9 +281,9 @@ def post_scorecard(
     except SlackRefusal as exc:
         raise SlackRefusal(f"{exc} Nothing was posted.") from exc
     except SlackError as exc:
-        raise SlackError(
-            f"{exc} The scorecard for {day} may or may not have been posted. "
-            "Posting it again is safe: the channel is checked first."
+        raise PostUncertain(
+            f"{exc} The scorecard for {day} may or may not have been posted. Slack can "
+            "take a few minutes to show a post: wait, then look in the channel."
         ) from exc
 
 
