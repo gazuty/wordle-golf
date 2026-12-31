@@ -9,7 +9,6 @@ and ``regenerate`` repairs it.
 
 from __future__ import annotations
 
-import html
 import random
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -195,8 +194,10 @@ def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) ->
     if hole is None:
         raise ValueError(f"No hole is recorded for {day}, so there is no scorecard to post.")
     played = date.fromisoformat(day)
-    tournament = league.tournament_for(hole.round_start)
-    comment = f"{tournament}: scorecard for {played.day} {played:%B %Y}"
+    # The caption ends the same way whatever the tournament is called, so an
+    # earlier post is still recognised after the league changes its naming.
+    caption_end = f": scorecard for {played.day} {played:%B %Y}"
+    comment = league.tournament_for(hole.round_start) + caption_end
     token = slack.read_token()
     record = league.paths.slack_post_record(day)
     begun_here = _begin_post(record)
@@ -215,7 +216,9 @@ def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) ->
             ) from exc
         # The file name is the sign; the caption stands in where Slack gives
         # a file without its name.
-        if any(day in seen.scorecards or _says(seen.text, comment) for seen in in_channel):
+        if any(
+            day in seen.scorecards or seen.text.strip().endswith(caption_end) for seen in in_channel
+        ):
             return False
         if not begun_here and not again:
             raise ValueError(
@@ -249,11 +252,6 @@ def _begin_post(record: Path) -> bool:
         record.unlink(missing_ok=True)  # nothing was sent: do not leave a false note
         raise
     return True
-
-
-def _says(text: str, comment: str) -> bool:
-    """Whether a message's text is ``comment``; Slack sends ``&``, ``<`` and ``>`` escaped."""
-    return html.unescape(text).strip() == comment
 
 
 def _when(record: Path) -> str:

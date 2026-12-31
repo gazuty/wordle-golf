@@ -302,7 +302,8 @@ season:
   middle of a round with no days missed. A tournament that tees off on 31
   December is the New Year Open.
 - The name is worked out from the first hole's date, so a tournament keeps
-  its name however long it takes, and two in a row never share one.
+  its name however long it takes, and two played back to back never share
+  one.
 - To choose a name yourself, give it against the date of the tournament's
   first hole. It wins over the calendar, for that tournament only:
 
@@ -310,10 +311,20 @@ season:
   "tournament_names": { "2027-03-31": "The Example Invitational Fours" }
   ```
 
-- The name is on each scorecard when it is written. After changing the word
-  or a chosen name, rebuild a card already written with `--regenerate DATE`.
-- Without `tournament_word` or a chosen name, every tournament is called
-  `tournament`.
+- A chosen name applies only if its date is the date of a tournament's first
+  hole. A name given in advance against a date on which no hole 1 is then
+  recorded (a day was missed) is not used, and nothing says so: check the
+  first scorecard.
+- With `tournament_word` set, `tournament` is no longer used. Without the
+  word or a chosen name, every tournament is called `tournament`.
+- Setting or changing the word renames every tournament, the one under way
+  and those already finished, because names are worked out and not stored.
+  Scorecards already written keep their text until rebuilt, but
+  `--regenerate` and `--round-summary` would use the new name. To keep an
+  earlier tournament's name, give it in `tournament_names` against its
+  first hole's date. Best to set the word between tournaments, or accept
+  the new name and rebuild the cards of the one under way with
+  `--regenerate DATE`.
 
 ## Viewing
 

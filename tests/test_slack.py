@@ -794,13 +794,32 @@ class CliSlackTests(SlackTestCase):
     def test_the_caption_alone_shows_a_scorecard_is_already_there(self):
         # Slack can return a file without its name.
         self.slack("--yes")
-        self.league = League(self.paths, PLAYERS, "Fish & Chips", slack=self.league.slack)
+        # Posted under another name: the league has renamed its tournaments since.
         caption = "Fish &amp; Chips: scorecard for 30 December 2026"
         self.messages = [*self.messages, Message(IDS["Dmitri"], caption, POSTED, has_media=True)]
         status, post, out, _ = self.post()
         self.assertEqual(status, 0)
         post.assert_not_called()
         self.assertIn("already in the Slack channel", out)
+
+    def test_a_caption_for_another_day_is_not_this_days_scorecard(self):
+        self.slack("--yes")
+        caption = f"{TOURNAMENT}: scorecard for 3 December 2026"
+        self.messages = [*self.messages, Message(IDS["Dmitri"], caption, POSTED, has_media=True)]
+        status, post, _, _ = self.post()
+        self.assertEqual(status, 0)
+        post.assert_called_once()
+
+    def test_the_caption_names_the_tournament_the_day_was_played_in(self):
+        self.slack("--yes")
+        self.league = League(
+            self.paths, PLAYERS, TOURNAMENT, slack=self.league.slack, tournament_word="Example"
+        )
+        _, post, _, _ = self.post()
+        # DAY, 30 December, opens a round whose middle falls in early January.
+        self.assertEqual(
+            post.call_args.args[4], "The Example New Year Open: scorecard for 30 December 2026"
+        )
 
     def test_again_only_goes_with_post(self):
         with captured_output() as (_, err), self.assertRaises(SystemExit) as stopped:

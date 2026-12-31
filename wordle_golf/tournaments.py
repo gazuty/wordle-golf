@@ -17,7 +17,7 @@ from wordle_golf.scoring import HOLES_PER_ROUND
 
 # Two names a month, for days 1-15 and 16 onward, each near the event or
 # season it borrows from. A round lasts at least 18 days, longer than any
-# half month, so two rounds in a row never share a name.
+# half month, so two rounds played back to back never share a name.
 _CALENDAR: tuple[tuple[str, str], ...] = (
     ("The {word} New Year Open", "The {word} Desert Classic"),
     ("The {word} Pro-Am", "The {word} Invitational"),

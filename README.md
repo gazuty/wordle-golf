@@ -66,9 +66,10 @@ channel; see USAGE.md.
 A tournament is one round of 18 holes; the next hole recorded after it starts
 a new one. With `tournament_word` in `league.json`, each tournament gets its
 own name from the golf calendar, built around that word: with `"Example"`, a
-round played in early April is "The Example Masters" and the one after it
-"The Example Heritage". `tournament_names` sets a name by hand for the round
-that starts on a given date. Without either, every round is called
+round played in early April is "The Example Masters" and one played in late
+April "The Example Heritage". `tournament_names` sets a name by hand for the
+round that starts on a given date. With the word set, `tournament` is no
+longer used; without the word or a chosen name, every round is called
 `tournament`. See "Tournament names" in USAGE.md.
 
 Each player gets a command-line option named after them in lower case, so

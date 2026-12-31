@@ -6,6 +6,7 @@ import dataclasses
 import json
 import unittest
 from datetime import date, timedelta
+from unittest import mock
 
 from tests.helpers import PLAYERS, SCORE_OPTIONS, TempRepoTestCase, captured_output
 from wordle_golf import cli, league, rounds, tournaments
@@ -78,6 +79,15 @@ class LeagueNamingTests(TempRepoTestCase):
         self.assertEqual(by_hand.tournament_for("2027-03-31"), "The Big One")
         self.assertEqual(by_hand.tournament_for("2027-04-18"), self.league.tournament)
 
+    def test_rounds_played_before_the_word_was_given_can_be_pinned_to_their_old_name(self):
+        # Turning the word on renames every round the calendar is asked about.
+        earlier = self.named(
+            tournament_word="Example",
+            tournament_names=(("2026-03-25", self.league.tournament),),
+        )
+        self.assertEqual(earlier.tournament_for("2026-03-25"), self.league.tournament)
+        self.assertEqual(earlier.tournament_for("2027-03-31"), "The Example Masters")
+
 
 class NamedRoundTests(TempRepoTestCase):
     """The name reaches everything a round produces."""
@@ -114,9 +124,25 @@ class NamedRoundTests(TempRepoTestCase):
         saved = self.paths.scorecard_text("2026-03-31").read_text(encoding="utf-8")
         self.assertIn("THE EXAMPLE MASTERS - Hole 1/18", saved)
 
-    def test_players_are_unchanged_by_the_naming(self):
-        self.record("2026-03-31")
-        self.assertEqual(tuple(rounds.regenerate(self.league, "2026-03-31").attempts), PLAYERS)
+    def test_the_images_carry_the_name_of_their_own_round(self):
+        day = date(2026, 3, 31)
+        with mock.patch.object(rounds.render, "render_daily_png") as daily_png:
+            for _ in range(HOLES_PER_ROUND + 1):
+                self.record(day.isoformat())
+                day += timedelta(days=1)
+        named = [call.args[3] for call in daily_png.call_args_list]
+        self.assertEqual(
+            named, ["The Example Masters"] * HOLES_PER_ROUND + ["The Example Heritage"]
+        )
+        # The summary of the finished round, asked for while the next is under way.
+        with (
+            mock.patch.object(rounds.render, "render_player_card") as card,
+            mock.patch.object(rounds.render, "render_leaderboard") as board,
+        ):
+            rounds.write_round_summary(self.league, "2026-03-31")
+        self.assertEqual({call.args[3] for call in card.call_args_list}, {"The Example Masters"})
+        self.assertEqual(len(card.call_args_list), len(PLAYERS))
+        self.assertEqual(board.call_args.args[2], "The Example Masters")
 
 
 class LoadingTests(TempRepoTestCase):
