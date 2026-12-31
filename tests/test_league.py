@@ -17,6 +17,19 @@ def slack(**changes):
     return {"players": ["Zed", "Amy"], "slack": {**section, **changes}}
 
 
+class ReservedOptionTests(unittest.TestCase):
+    def test_every_one_word_option_of_both_commands_is_refused_as_a_player_name(self):
+        # A player's name becomes an option; one that matched an option of the
+        # tool's own would make every command fail while building its parser.
+        for parser in (cli.build_parser(()), daily.build_parser(())):
+            for action in parser._actions:
+                for option in action.option_strings:
+                    word = option.lstrip("-")
+                    if "-" not in word:
+                        with self.subTest(option=option):
+                            self.assertIn(word, league._RESERVED_OPTIONS)
+
+
 class LoadLeagueTests(TempRepoTestCase):
     def write(self, content):
         text = content if isinstance(content, str) else json.dumps(content)

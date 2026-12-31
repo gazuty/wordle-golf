@@ -60,6 +60,11 @@ _HINTS = {
     "not_in_channel": "Join the channel in Slack first.",
 }
 
+# Errors that report a failure inside Slack, not a decision to refuse.
+_SERVER_FAILURES = frozenset(
+    {"internal_error", "fatal_error", "service_unavailable", "request_timeout"}
+)
+
 Opener = Callable[..., Any]
 
 
@@ -298,7 +303,10 @@ def _upload(
 
 def _is_slack_upload_url(url: str) -> bool:
     """Whether ``url`` is an https address at slack.com: the image goes nowhere else."""
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
     host = parts.hostname or ""
     return parts.scheme == "https" and (host == "slack.com" or host.endswith(".slack.com"))
 
@@ -325,11 +333,16 @@ def _call(
         page = json.loads(body)
     except ValueError as exc:
         raise SlackError("Slack's answer was not valid JSON.") from exc
-    if not isinstance(page, dict) or page.get("ok") is not True:
-        error = str(page.get("error", "unknown error")) if isinstance(page, dict) else "bad answer"
-        hint = _HINTS.get(error, "").format(scope=scope)
-        raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip())
-    return page
+    if isinstance(page, dict) and page.get("ok") is True:
+        return page
+    error = page.get("error") if isinstance(page, dict) else None
+    if not isinstance(error, str) or page.get("ok") is not False:
+        raise SlackError("Slack's answer was not one this tool understands.")
+    if error in _SERVER_FAILURES:
+        # Slack's own failure: part of the request may have taken effect.
+        raise SlackError(f"Slack failed while handling the request ({error}).")
+    hint = _HINTS.get(error, "").format(scope=scope)
+    raise SlackRefusal(f"Slack refused the request ({error}). {hint}".rstrip())
 
 
 def _send(request: urllib.request.Request, opener: Opener, sleep: Callable[[float], None]) -> bytes:

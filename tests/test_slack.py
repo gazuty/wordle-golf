@@ -234,7 +234,7 @@ class FetchMessagesTests(unittest.TestCase):
             (Opener(*endless), "more than 10,000 messages"),
             (
                 Opener(page(raw("U0000000001", "a"), cursor="x"), {"ok": False}),
-                "refused the request",
+                "not one this tool understands",
             ),
             (Opener({"ok": True}), "no list of messages"),
             (Opener(page("not a message")), "not a message"),
@@ -283,7 +283,9 @@ class FetchMessagesTests(unittest.TestCase):
             (http.client.IncompleteRead(b"{"), r"cut short or unreadable \(IncompleteRead\)"),
             (http.client.BadStatusLine("x"), "cut short or unreadable"),
             (b"<html>maintenance</html>", "not valid JSON"),
-            (b"[]", "refused the request"),
+            (b"[]", "not one this tool understands"),
+            (b'{"ok": false, "error": "invalid_auth"}', "refused the request"),
+            (b'{"ok": false, "error": "internal_error"}', "failed while handling"),
         ):
             with (
                 self.subTest(message=message),
@@ -343,12 +345,20 @@ class PostScorecardTests(unittest.TestCase):
             "https://files.slack.com.example.org/upload",
             "http://files.slack.com/upload",
             "https://example.org/files.slack.com",
+            "https://[bad",
             None,
         ):
             with self.subTest(address=address):
                 opener, error = self.post({**TICKET, "upload_url": address})
                 self.assertEqual(len(opener.requests), 1)
                 self.assertIn("Nothing was posted", error)
+
+    def test_a_last_answer_that_is_not_a_plain_refusal_leaves_it_unknown(self):
+        for answer in ({"ok": False, "error": "internal_error"}, [], {"error": "x"}, {"ok": 0}):
+            with self.subTest(answer=answer):
+                _, error = self.post(TICKET, b"OK", answer)
+                self.assertIn("may or may not have been posted", error)
+                self.assertNotIn("Nothing was posted", error)
 
     def test_a_missing_permission_is_named(self):
         _, error = self.post({"ok": False, "error": "missing_scope"})

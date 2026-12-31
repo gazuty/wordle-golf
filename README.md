@@ -178,5 +178,5 @@ scripts/ci.sh           the checks CI runs
   scorecard back yourself.
 - `--slack` sees a channel's top-level posts, not replies inside threads. It
   posts nothing unless the league turns on `post_scorecards` or you run
-  `--post`, and then only
-  the scorecard images, under the token owner's name.
+  `--post`, and then only the scorecard images, under the token owner's
+  name.

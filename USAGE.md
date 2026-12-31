@@ -199,9 +199,10 @@ running more often only makes the scorecard appear sooner. A sketch of
 
 The job reads the token from the login Keychain, so the Mac must be logged
 in. launchd does not read your shell profile: if the data directory is set
-with `WORDLE_GOLF_DATA`, give it under `EnvironmentVariables` too. Players in other time zones play each puzzle on their own date: raise
-`grace_hours` (24 covers every time zone west of yours) so their posts
-arrive before the cutoff.
+with `WORDLE_GOLF_DATA`, give it under `EnvironmentVariables` too. Players
+in other time zones play each puzzle on their own date: raise `grace_hours`
+(24 covers every time zone west of yours) so their posts arrive before the
+cutoff.
 
 ### Using it
 
@@ -283,6 +284,8 @@ In order:
    Git repository
 4. `git push` from there
 5. import the day's PNG into Apple Photos
+6. with `--slack`, if the league has `post_scorecards` on: post each recorded
+   day's scorecard in the Slack channel
 
 `daily-run.py --slack` takes the scores from the league's Slack channel (see
 "Recording from Slack") and otherwise behaves like `--paste` below, without
