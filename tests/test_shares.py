@@ -354,7 +354,7 @@ class PlanDaysTests(unittest.TestCase):
         self.assertEqual(
             plan.stopped,
             shares.Stopped(
-                DAY, "a result has no known author, and it may belong to Bo.", ("2026-12-29",)
+                DAY, "a result could not be scored, and it may belong to Bo.", ("2026-12-29",)
             ),
         )
         # Before the cutoff the day simply waits.

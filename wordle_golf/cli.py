@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from wordle_golf import clipboard, rounds, shares
+from wordle_golf import clipboard, rounds, shares, slack
 from wordle_golf.commentary import join_names
 from wordle_golf.league import League, load_league
 from wordle_golf.photos import PhotosImportError, import_to_photos
@@ -40,6 +41,7 @@ USER_ERRORS = (
     rounds.ArtifactError,
     PhotosImportError,
     clipboard.ClipboardError,
+    slack.SlackError,
 )
 
 
@@ -120,8 +122,15 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         help="Record the Wordle results found in chat messages copied to the clipboard "
         "(or in FILE; '-' reads standard input)",
     )
+    actions.add_argument(
+        "--slack",
+        action="store_true",
+        help="Record the Wordle results posted in the league's Slack channel",
+    )
     parser.add_argument(
-        "--yes", action="store_true", help="With --paste: record without asking for confirmation"
+        "--yes",
+        action="store_true",
+        help="With --paste or --slack: record without asking for confirmation",
     )
     parser.add_argument(
         "--photos",
@@ -230,7 +239,7 @@ def describe_plan(league: League, parsed: shares.ParsedText, plan: shares.Plan) 
     if plan.not_yet_due:
         lines.append(f"Dated after today, left alone: {', '.join(plan.not_yet_due)}.")
     for result in parsed.unattributed:
-        lines.append(f"Could not tell who posted: {result.line} ({result.date})")
+        lines.append(f"Seen but not scored: {result.line} ({result.date})")
     if plan.stopped is not None:
         lines.append(
             f"STOPPED at {plan.stopped.date}: {plan.stopped.reason} Enter that day by hand "
@@ -266,10 +275,61 @@ def record_from_chat(
     parsed, plan = rounds.plan_from_chat(league, read_chat_text(source))
     if not parsed.shares and not parsed.unattributed:
         raise ValueError("No Wordle results were found in the text.")
+    # Pasted text may simply have left a day out, so --yes will not close one unseen.
+    refuse = functools.partial(refuse_unsafe_plan, refuse_gaps=assume_yes, advice=_PASTE_ADVICE)
+    return record_plan(
+        league,
+        parsed,
+        plan,
+        refuse=refuse,
+        assume_yes=assume_yes,
+        planned=planned,
+        reached=reached,
+    )
+
+
+def record_from_slack(
+    league: League,
+    *,
+    assume_yes: bool,
+    planned: list[str] | None = None,
+    reached: list[str] | None = None,
+) -> list[Hole]:
+    """Read the league's Slack channel, show what is ready, confirm, then record it.
+
+    ``planned`` and ``reached`` are as for ``record_from_chat``.
+    """
+    parsed, plan = rounds.plan_from_slack(league)
+    # The whole channel since the last hole was read, so a day with no
+    # results is a day nobody posted, not a day left out: it is passed over
+    # (and still shown in the preview) even with --yes.
+    refuse = functools.partial(refuse_unsafe_plan, refuse_gaps=False, advice=_SLACK_ADVICE)
+    return record_plan(
+        league,
+        parsed,
+        plan,
+        refuse=refuse,
+        assume_yes=assume_yes,
+        planned=planned,
+        reached=reached,
+    )
+
+
+def record_plan(
+    league: League,
+    parsed: shares.ParsedText,
+    plan: shares.Plan,
+    *,
+    refuse: Callable[[shares.Plan], None],
+    assume_yes: bool,
+    planned: list[str] | None,
+    reached: list[str] | None,
+) -> list[Hole]:
+    """Show a plan, let ``refuse`` stop an unsafe one, confirm, then record each ready day."""
     print("Wordle results found:" if plan.days else "Nothing to record yet.")
     print("\n".join(describe_plan(league, parsed, plan)))
 
-    refuse_unsafe_plan(plan, assume_yes=assume_yes)
+    refuse(plan)
     if not plan.days:
         return []
     if not assume_yes and not confirmed("Record these? [y/N] "):
@@ -298,17 +358,20 @@ def record_from_chat(
     return recorded
 
 
-def refuse_unsafe_plan(plan: shares.Plan, *, assume_yes: bool) -> None:
+_PASTE_ADVICE = (
+    "cannot be scored from this text. Copy whole messages, including each name and time. "
+    "If the name shown in the chat differs from the player's name, add it under "
+    "'chat_names' in league.json. Or enter that day by hand."
+)
+_SLACK_ADVICE = "cannot be scored from the channel's posts. Enter that day by hand."
+
+
+def refuse_unsafe_plan(plan: shares.Plan, *, refuse_gaps: bool, advice: str) -> None:
     """Stop before anything is recorded when the plan could record a wrong score."""
     if plan.stopped is not None and not plan.days:
         # With earlier days to record the stop is part of the preview; alone, it is a failure.
-        raise ValueError(
-            f"Nothing was recorded: {plan.stopped.date} cannot be scored from this text. "
-            "Copy whole messages, including each name and time. If the name shown in the "
-            "chat differs from the player's name, add it under 'chat_names' in league.json. "
-            "Or enter that day by hand."
-        )
-    if plan.skipped and assume_yes:
+        raise ValueError(f"Nothing was recorded: {plan.stopped.date} {advice}")
+    if plan.skipped and refuse_gaps:
         raise ValueError(
             f"Nothing was recorded: there are no results for {', '.join(plan.skipped)}, and "
             "--yes will not close days unseen. Run again without --yes to confirm. "
@@ -349,6 +412,7 @@ def check_arguments(
         or args.regenerate is not None
         or args.round_summary is not None
         or args.paste is not None
+        or args.slack
     )
     if action_chosen and (given or args.date):
         parser.error("--date and score options cannot be combined with another action.")
@@ -359,8 +423,8 @@ def check_arguments(
 
 def check_paste_arguments(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """The rules --paste and --yes share between this command and the daily run."""
-    if args.yes and args.paste is None:
-        parser.error("--yes only applies to --paste.")
+    if args.yes and args.paste is None and not args.slack:
+        parser.error("--yes only applies to --paste and --slack.")
     if args.paste == "-" and not args.yes:
         # The text has used up standard input, so the confirmation could never be answered.
         parser.error("--paste - reads standard input and cannot ask for confirmation: add --yes.")
@@ -371,7 +435,9 @@ def run(args: argparse.Namespace, parser: argparse.ArgumentParser, league: Leagu
     given = {player: value for player, value in attempts.items() if value is not None}
     check_arguments(args, parser, given)
 
-    if args.paste is not None:
+    if args.slack:
+        record_from_slack(league, assume_yes=args.yes)
+    elif args.paste is not None:
         holes = record_from_chat(league, args.paste, assume_yes=args.yes)
         if holes:
             copy_scorecard_for_pasting(league, holes[-1].date)

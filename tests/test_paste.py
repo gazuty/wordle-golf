@@ -122,7 +122,7 @@ class CliPasteTests(PasteTestCase):
         text = "Stranger  8:00 AM\nWordle 2,020 2/6\nCara\nWordle 2,020 4/6\n"
         status, out, err = self.paste("--yes", text=text)
         self.assertEqual(status, 1)
-        self.assertIn("Could not tell who posted: Wordle 2,020 2/6", out)
+        self.assertIn("Seen but not scored: Wordle 2,020 2/6", out)
         self.assertIn("chat_names", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
 
@@ -131,8 +131,8 @@ class CliPasteTests(PasteTestCase):
         text = "Stranger  8:00 AM\nWordle 2,020 2/6\n" + NEXT_DAY
         status, out, err = self.paste(text=text, answers=["y"])
         self.assertEqual(status, 1)
-        self.assertIn("Could not tell who posted: Wordle 2,020 2/6 (2026-12-30)", out)
-        self.assertIn("STOPPED at 2026-12-30: a result has no known author", out)
+        self.assertIn("Seen but not scored: Wordle 2,020 2/6 (2026-12-30)", out)
+        self.assertIn("STOPPED at 2026-12-30: a result could not be scored", out)
         self.assertIn("Nothing was recorded: 2026-12-30 cannot be scored from this text", err)
         self.assertEqual(rounds.current_round(self.league).holes_played, 0)
 
@@ -171,7 +171,7 @@ class CliPasteTests(PasteTestCase):
         text = "Stranger  8:00 AM\nWordle 2,020 2/6\n" + CHAT_INLINE
         status, out, _ = self.paste("--yes", text=text)
         self.assertEqual(status, 0)
-        self.assertIn("Could not tell who posted", out)
+        self.assertIn("Seen but not scored", out)
         self.assertEqual(rounds.current_round(self.league).holes_played, 1)
 
     def test_text_without_results_and_a_missing_file_are_errors(self):
@@ -202,7 +202,7 @@ class CliPasteTests(PasteTestCase):
         with captured_output() as (out, _):
             status = cli.main(["--paste", str(self.chat), "--yes"], league=self.league)
         self.assertEqual(status, 0)
-        self.assertNotIn("Could not tell who posted", out.getvalue())
+        self.assertNotIn("Seen but not scored", out.getvalue())
         self.assertEqual(rounds.recorded_dates(self.league), [DAY])
 
     def test_a_problem_day_does_not_hold_back_the_days_before_it(self):
@@ -276,7 +276,7 @@ class CliPasteTests(PasteTestCase):
             (["--paste", "--date", DAY], "cannot be combined"),
             (["--paste", "--dmitri", "4"], "cannot be combined"),
             (["--paste", "--leaderboard"], "not allowed with"),
-            (["--yes", "--leaderboard"], "--yes only applies to --paste"),
+            (["--yes", "--leaderboard"], "--yes only applies to --paste and --slack"),
             (["--paste", "-"], "cannot ask for confirmation: add --yes"),
         ):
             with self.subTest(argv=argv):
@@ -398,7 +398,7 @@ class DailyPasteTests(PasteTestCase):
         status, out, err = self.daily("--yes", text=text)
         self.assertEqual(status, 1)
         self.assertIn("Done: nothing.", err)
-        self.assertIn("STOPPED at 2026-12-30: a result has no known author", out)
+        self.assertIn("STOPPED at 2026-12-30: a result could not be scored", out)
         self.assertIn("it may belong to Bo.", out)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
@@ -436,7 +436,7 @@ class DailyPasteTests(PasteTestCase):
         text = CHAT_INLINE.replace("Wordle 2,020 X/6", "wordle 2020 5/6")
         status, out, _ = self.daily("--yes", text=text)
         self.assertEqual(status, 1)
-        self.assertIn("Could not tell who posted: wordle 2020 5/6 (2026-12-30)", out)
+        self.assertIn("Seen but not scored: wordle 2020 5/6 (2026-12-30)", out)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
     def test_the_scorecard_is_still_copied_when_a_later_step_fails(self):

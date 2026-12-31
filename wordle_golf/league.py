@@ -11,6 +11,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from wordle_golf.store import REPO_ROOT, Paths
@@ -39,6 +40,7 @@ _RESERVED_OPTIONS = frozenset(
         "regenerate",
         "photos",
         "paste",
+        "slack",
         "yes",
         "help",
         "h",
@@ -46,8 +48,25 @@ _RESERVED_OPTIONS = frozenset(
 )
 
 
+# Slack's IDs: a channel is C… (public) or G… (private), a person U… or W….
+_SLACK_CHANNEL = re.compile(r"[CG][A-Z0-9]{6,}")
+_SLACK_USER = re.compile(r"[UW][A-Z0-9]{6,}")
+
+
 class LeagueError(ValueError):
     """The league configuration is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class SlackSource:
+    """Where ``--slack`` reads the results from."""
+
+    channel: str
+    # (Slack user ID, player) pairs, one per player.
+    users: tuple[tuple[str, str], ...]
+    # The first puzzle day to collect (YYYY-MM-DD). Without it, the first run
+    # would turn months of old posts into holes.
+    start_date: str
 
 
 @dataclass(frozen=True)
@@ -63,6 +82,7 @@ class League:
     # Extra chat display names for a player, when theirs differs from the
     # name used here: (display name, player) pairs.
     chat_names: tuple[tuple[str, str], ...] = ()
+    slack: SlackSource | None = None
 
     def chat_name_lookup(self) -> dict[str, str]:
         """Every chat display name that identifies a player, the player's own name included."""
@@ -114,7 +134,37 @@ def load_league(root: Path | None = None) -> League:
         tournament.strip(),
         validate_grace_hours(raw.get("grace_hours", DEFAULT_GRACE_HOURS), config_file),
         validate_chat_names(raw.get("chat_names", {}), players, config_file),
+        validate_slack(raw.get("slack"), players, config_file),
     )
+
+
+def validate_slack(value: object, players: Sequence[str], source: Path) -> SlackSource | None:
+    """Check the optional ``slack`` section: a channel, every player's user ID, a start date."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise LeagueError(f"{source}: 'slack' must be an object.")
+    channel, users, start = value.get("channel"), value.get("users"), value.get("start_date")
+    if not isinstance(channel, str) or not _SLACK_CHANNEL.fullmatch(channel):
+        raise LeagueError(f"{source}: 'slack.channel' must be a channel ID such as C0123456789.")
+    if not isinstance(users, dict) or set(users) != set(players):
+        raise LeagueError(
+            f"{source}: 'slack.users' must give a Slack user ID for every player, and no one else."
+        )
+    if not all(isinstance(user, str) and _SLACK_USER.fullmatch(user) for user in users.values()):
+        raise LeagueError(f"{source}: 'slack.users' must hold user IDs such as U0123456789.")
+    if len(set(users.values())) != len(users):
+        raise LeagueError(f"{source}: 'slack.users' gives two players the same user ID.")
+    if not isinstance(start, str) or not _is_iso_date(start):
+        raise LeagueError(f"{source}: 'slack.start_date' must be a date, YYYY-MM-DD.")
+    return SlackSource(channel, tuple((users[player], player) for player in players), start)
+
+
+def _is_iso_date(value: str) -> bool:
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def validate_grace_hours(value: object, source: Path) -> float:

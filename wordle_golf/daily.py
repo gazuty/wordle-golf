@@ -58,7 +58,15 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         "'-' reads standard input) instead of the player options. Records every day that is ready.",
     )
     parser.add_argument(
-        "--yes", action="store_true", help="With --paste: record without asking for confirmation"
+        "--slack",
+        action="store_true",
+        help="Take the results from the league's Slack channel instead of the player options. "
+        "Records every day that is ready.",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="With --paste or --slack: record without asking for confirmation",
     )
     parser.add_argument("--skip-tests", action="store_true", help="Skip the unit tests")
     parser.add_argument("--skip-commit", action="store_true", help="Do not commit (or push)")
@@ -161,12 +169,14 @@ Step = tuple[str, bool, Callable[[], None]]
 def check_arguments(
     parser: argparse.ArgumentParser, args: argparse.Namespace, given: dict[str, int], players: int
 ) -> None:
-    """Scores come either from the player options or from --paste, never a mixture."""
-    if args.paste is not None:
+    """Scores come from the player options, --paste or --slack: one of them, never a mixture."""
+    if args.paste is not None and args.slack:
+        parser.error("--paste and --slack cannot be used together.")
+    if args.paste is not None or args.slack:
         if given or args.date:
-            parser.error("--paste takes the dates and scores from the chat text.")
+            parser.error("--paste and --slack take the dates and scores from the posts.")
     elif len(given) != players:
-        parser.error("Give every player's score, or use --paste.")
+        parser.error("Give every player's score, or use --paste or --slack.")
     cli.check_paste_arguments(args, parser)
 
 
@@ -211,7 +221,9 @@ def build_steps(
         before = rounds.recorded_dates(league)
         reached: list[str] = []
         try:
-            if args.paste is None:
+            if args.slack:
+                cli.record_from_slack(league, assume_yes=args.yes, planned=planned, reached=reached)
+            elif args.paste is None:
                 date_value = args.date or yesterday_string()
                 planned.append(date_value)
                 cli.record_and_report(league, date_value, given)
@@ -290,7 +302,7 @@ def run_steps(steps: list[Step], recorded: list[str], planned: list[str], league
         done.append(name)
         if name == RECORDING_STEP:
             if not recorded:
-                # --paste found no day that is ready, or the answer was no:
+                # --paste or --slack found no day that is ready, or the answer was no:
                 # there is nothing to commit, push or share.
                 return 0
             cli.print_leaderboard(league)

@@ -210,9 +210,9 @@ def parse_chat_text(text: str, names: Mapping[str, str]) -> ParsedText:
                 author = None
                 # A result sharing the line ("08:30 Visitor: Wordle 2,020 3/6")
                 # is still a result someone posted, and must be reported.
-                _collect_result(line, None, found, unattributed)
+                collect_result(line, None, found, unattributed)
         else:
-            _collect_result(line, author, found, unattributed)
+            collect_result(line, author, found, unattributed)
             if not timestamped:
                 author = None
 
@@ -238,7 +238,7 @@ def _inline_header_author(line: str, lookup: Mapping[str, str]) -> str | None:
     return None
 
 
-def _collect_result(
+def collect_result(
     line: str, author: str | None, found: dict[Share, None], unattributed: list[Unattributed]
 ) -> None:
     """Add each result on ``line`` to whichever list it belongs in.
@@ -337,7 +337,7 @@ def _unsafe_to_score(
     if has_unknown and absent:
         # The result may be theirs. With every player accounted for, a result
         # of unknown author is a visitor's and changes nothing.
-        return f"a result has no known author, and it may belong to {_any_of(absent)}."
+        return f"a result could not be scored, and it may belong to {_any_of(absent)}."
     return None
 
 

@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import random
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from wordle_golf import render, shares, store
+from wordle_golf import render, shares, slack, store
 from wordle_golf.commentary import generate_commentary
 from wordle_golf.league import League
 from wordle_golf.scoring import (
@@ -109,6 +109,45 @@ def plan_from_chat(
         parsed.shares,
         league.players,
         recorded_dates=set(recorded_dates(league)),
+        unattributed=parsed.unattributed,
+        now=now or datetime.now(),  # puzzle days follow the local clock
+        grace_hours=league.grace_hours,
+    )
+    return parsed, plan
+
+
+def plan_from_slack(
+    league: League,
+    now: datetime | None = None,
+    fetch: Callable[[str, str, datetime], list[slack.Message]] | None = None,
+) -> tuple[shares.ParsedText, shares.Plan]:
+    """Read the league's Slack channel and decide which days are ready.
+
+    Only days from the configured start date, and after the latest recorded
+    hole, are collected. Nothing is recorded here.
+    """
+    source = league.slack
+    if source is None:
+        raise ValueError(
+            "league.json has no 'slack' section. Add the channel, each player's "
+            "Slack user ID and a start date (see USAGE.md)."
+        )
+    recorded = recorded_dates(league)
+    first_open = date.fromisoformat(source.start_date)
+    if recorded:
+        first_open = max(first_open, date.fromisoformat(recorded[-1]) + timedelta(days=1))
+    # A puzzle's day begins up to a day earlier here for players further east.
+    oldest = datetime.combine(first_open - timedelta(days=1), time.min)
+    messages = (fetch or slack.fetch_messages)(slack.read_token(), source.channel, oldest)
+    found = slack.results_from_messages(messages, dict(source.users))
+    parsed = shares.ParsedText(
+        tuple(share for share in found.shares if share.date >= source.start_date),
+        tuple(result for result in found.unattributed if result.date >= source.start_date),
+    )
+    plan = shares.plan_days(
+        parsed.shares,
+        league.players,
+        recorded_dates=set(recorded),
         unattributed=parsed.unattributed,
         now=now or datetime.now(),  # puzzle days follow the local clock
         grace_hours=league.grace_hours,

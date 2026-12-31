@@ -7,6 +7,16 @@ from tests.helpers import SCORE_OPTIONS, TempRepoTestCase, captured_output
 from wordle_golf import cli, daily, league
 
 
+def slack(**changes):
+    """A two-player league whose valid ``slack`` section has ``changes`` applied."""
+    section = {
+        "channel": "C0123456789",
+        "users": {"Zed": "U0000000001", "Amy": "U0000000002"},
+        "start_date": "2027-01-01",
+    }
+    return {"players": ["Zed", "Amy"], "slack": {**section, **changes}}
+
+
 class LoadLeagueTests(TempRepoTestCase):
     def write(self, content):
         text = content if isinstance(content, str) else json.dumps(content)
@@ -18,6 +28,15 @@ class LoadLeagueTests(TempRepoTestCase):
         self.assertEqual(loaded.players, ("Zed", "Amy"))
         self.assertEqual(loaded.tournament, "The Example Open")
         self.assertEqual(loaded.paths.db_file, self.paths.root.resolve() / "data" / "scores.db")
+
+    def test_slack_section_is_optional_and_keeps_the_players_order(self):
+        self.write({"players": ["Zed", "Amy"]})
+        self.assertIsNone(league.load_league(self.paths.root).slack)
+        self.write(slack(users={"Amy": "U0000000002", "Zed": "W0000000001"}))
+        source = league.load_league(self.paths.root).slack
+        self.assertEqual(source.channel, "C0123456789")
+        self.assertEqual(source.users, (("W0000000001", "Zed"), ("U0000000002", "Amy")))
+        self.assertEqual(source.start_date, "2027-01-01")
 
     def test_grace_period_and_chat_names(self):
         self.write({"players": ["Zed", "Amy"]})
@@ -72,6 +91,18 @@ class LoadLeagueTests(TempRepoTestCase):
             ({"players": ["Zed", "Amy"], "grace_hours": -1}, "between 0 and 72"),
             ({"players": ["Zed", "Amy"], "grace_hours": 73}, "between 0 and 72"),
             ({"players": ["Zed", "Amy"], "chat_names": ["Amy"]}, "'chat_names' must map"),
+            ({"players": ["Zed", "Amy"], "slack": "C0123456789"}, "'slack' must be an object"),
+            (slack(channel="general"), "'slack.channel' must be a channel ID"),
+            (slack(users={"Zed": "U0000000001"}), "a Slack user ID for every player"),
+            (
+                slack(users={"Zed": "U0000000001", "Amy": "U0000000002", "Bob": "U0000000003"}),
+                "and no one else",
+            ),
+            (slack(users={"Zed": "U0000000001", "Amy": "@amy"}), "must hold user IDs"),
+            (slack(users={"Zed": "U0000000001", "Amy": "U0000000001"}), "the same user ID"),
+            (slack(start_date="1 Jan 2027"), "'slack.start_date' must be a date"),
+            (slack(start_date="2027-1-1"), "'slack.start_date' must be a date"),
+            (slack(start_date=None), "'slack.start_date' must be a date"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Bob": ["B"]}}, "who is not a player"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": "A"}}, "must be a list of names"),
             ({"players": ["Zed", "Amy"], "chat_names": {"Amy": [""]}}, "must be a list of names"),

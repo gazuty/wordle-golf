@@ -59,7 +59,9 @@ repository, this one included, so scores cannot be committed to the wrong place.
 settings serve `--paste`: `grace_hours` (how long after the end of a day a
 player who has not posted is scored X; default 12, which is noon the next day)
 and `chat_names` (a player's display names in the chat, where they differ from
-the name used here).
+the name used here). An optional `slack` section (a channel ID, each player's
+Slack user ID and a start date) lets `--slack` read the results from a Slack
+channel; see USAGE.md.
 
 Each player gets a command-line option named after them in lower case, so
 names are single words of letters and digits. The examples below use the players from
@@ -73,6 +75,9 @@ names are single words of letters and digits. The examples below use the players
 
 # Record from chat messages copied to the clipboard (see USAGE.md)
 .venv/bin/python wordle-golf.py --paste
+
+# Record what the players posted in the league's Slack channel (see USAGE.md)
+.venv/bin/python wordle-golf.py --slack
 
 # Record interactively
 .venv/bin/python wordle-golf.py
@@ -145,6 +150,7 @@ wordle_golf/
   scoring.py            scoring table and input validation (no I/O)
   shares.py             Wordle results from chat text; which days are ready
   clipboard.py          read copied text, copy a scorecard image (macOS)
+  slack.py              read a Slack channel's posts (read-only, user token)
   store.py              SQLite history and the JSON exports
   commentary.py         the one-line comment on each day
   render.py             text card, daily PNG, round summary PNGs
@@ -166,5 +172,7 @@ scripts/ci.sh           the checks CI runs
   boxes, so they are left out of images and kept in the text cards.
 - Apple Photos import and the clipboard work on macOS only (`--paste FILE`
   works anywhere).
-- `--paste` reads text, not screenshots, and no bot reads the chat for you:
-  you copy the messages and paste the scorecard back yourself.
+- `--paste` reads text, not screenshots: you copy the messages and paste the
+  scorecard back yourself.
+- `--slack` only reads. It posts nothing to the channel, and it sees a
+  channel's top-level posts, not replies inside threads.
