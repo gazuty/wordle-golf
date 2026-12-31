@@ -274,34 +274,40 @@ def _read_message(
 
     Lines that read like a result ("wordle #2020: 4/6") are filed under their
     puzzle's day. What is left may still be a result of unknown puzzle: an
-    image or forwarded message (perhaps a screenshot), a score among the other
-    lines, a grid with no result line, or a result-like line whose puzzle
+    image or forwarded message (perhaps a screenshot), another score, a grid
+    that is not the one under a share line, or a result-like line whose puzzle
     number cannot be right. That is filed under every day the post may be
     for, except the days the message's own result lines already account for.
     """
     scored: dict[shares.Share, None] = {}
     near_misses: list[shares.Unattributed] = []
-    other_lines: list[str] = []
+    stray_evidence = False
+    # After the game's own share line, the grid rows that follow are its grid.
+    in_own_grid = False
     for raw_line in message.text.splitlines():
-        before = len(scored) + len(near_misses)
-        shares.collect_result(raw_line.strip(), player, scored, near_misses)
-        if len(scored) + len(near_misses) == before:
-            other_lines.append(raw_line)
+        line = raw_line.strip()
+        counts = len(scored), len(near_misses)
+        shares.collect_result(line, player, scored, near_misses)
+        if len(scored) > counts[0]:
+            in_own_grid = True
+        elif len(near_misses) > counts[1]:
+            in_own_grid = False
+            # "Bo got Wordle 2,019 2/6, I got 3/6": the second score is someone's result.
+            stray_evidence |= bool(_SCORE.search(shares.without_results(line)))
+        elif _GRID_ROW.search(line):
+            stray_evidence |= not in_own_grid
+        elif line:
+            in_own_grid = False
+            stray_evidence |= bool(_SCORE.search(line))
     found.update(scored)
     unscored.extend(
         shares.Unattributed(f"{player} wrote: {result.line}", result.date) for result in near_misses
     )
 
     may_be_for = _days_it_may_be_for(message.posted, grace_hours)
-    has_result_line = bool(scored or near_misses)
     if message.has_media:
         what = "posted an image or forwarded message"
-    elif (
-        any(_SCORE.search(line) for line in other_lines)
-        # A grid under a result line is that result's own grid.
-        or (not has_result_line and any(_GRID_ROW.search(line) for line in other_lines))
-        or any(result.date not in may_be_for for result in near_misses)
-    ):
+    elif stray_evidence or any(result.date not in may_be_for for result in near_misses):
         what = "posted something that may be a result"
     else:
         return
@@ -326,9 +332,11 @@ _GRID_ROW = re.compile(
 
 def _days_it_may_be_for(posted: datetime, grace_hours: float) -> list[str]:
     """The puzzle days a post of unknown puzzle may belong to, oldest first."""
-    today = posted.date()
-    days = [today.isoformat()]
-    yesterday = today - timedelta(days=1)
-    if posted < shares.cutoff_for(yesterday.isoformat(), grace_hours):
-        days.insert(0, yesterday.isoformat())
+    day = posted.date()
+    days = [day.isoformat()]
+    # Every earlier day whose cutoff had not passed (more than one only when
+    # the grace period is longer than a day).
+    while posted < shares.cutoff_for((day - timedelta(days=1)).isoformat(), grace_hours):
+        day -= timedelta(days=1)
+        days.insert(0, day.isoformat())
     return days

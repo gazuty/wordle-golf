@@ -415,6 +415,40 @@ class ResultsFromMessagesTests(unittest.TestCase):
                 found = [(result.line, result.date) for result in parsed.unattributed]
                 self.assertEqual(found, expected)
 
+    def test_a_second_result_in_a_morning_message_is_not_hidden_by_the_first(self):
+        # At 08:05 the day before is still open, so a line about it is no
+        # sign by itself that anything is unaccounted for. The rest of the
+        # message is.
+        row = ":black_large_square::large_yellow_square:" + ":large_green_square:" * 3
+        maybe = ("Aj posted something that may be a result at 08:05", DAY)
+        quote = ("Aj wrote: Bo got Wordle 2,019 2/6 yesterday", "2026-12-29")
+        for text, expected in (
+            (
+                "Bo got Wordle 2,019 2/6, I got 3/6 today",
+                [("Aj wrote: Bo got Wordle 2,019 2/6, I got 3/6 today", "2026-12-29"), maybe],
+            ),
+            (f"Bo got Wordle 2,019 2/6 yesterday\n{row}\n{row}", [quote, maybe]),
+            # Yesterday's share with its grid, then a second grid of unknown puzzle.
+            (f"Wordle 2,019 3/6\n\n{row}\n{row}\ntoday:\n{row}", [maybe]),
+            (f"Wordle 2,019 3/6\n\n{row}\n\n{row}", []),  # one grid, blank line inside
+        ):
+            with self.subTest(text=text):
+                parsed = slack.results_from_messages([said("Aj", text)], USERS, 12)
+                found = [(result.line, result.date) for result in parsed.unattributed]
+                self.assertEqual(found, expected)
+
+    def test_with_a_long_grace_period_a_post_may_be_for_every_day_still_open(self):
+        new_year = datetime(2027, 1, 1, 10, 0)
+        message = said("Bo", "", media=True, posted=new_year)
+        for grace, days in (
+            (48, ["2026-12-30", "2026-12-31", "2027-01-01"]),
+            (12, ["2026-12-31", "2027-01-01"]),
+            (10, ["2027-01-01"]),
+        ):
+            with self.subTest(grace=grace):
+                parsed = slack.results_from_messages([message], USERS, grace)
+                self.assertEqual([result.date for result in parsed.unattributed], days)
+
     def test_other_games_and_ordinary_talk_are_not_mistaken_for_results(self):
         # Yellow and green are Wordle's colours too: only five on one line is a Wordle row.
         connections = "\n".join(

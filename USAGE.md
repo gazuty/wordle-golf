@@ -167,10 +167,12 @@ described under "Recording from a chat", with these differences:
   share line ("Finally! Wordle 2,020 4/6") is listed as `Seen but not
   scored: NAME wrote: ...`. So is a player's post with a score or a Wordle
   grid in it that cannot be read as a result, and a player's image or
-  forwarded message, which may be a screenshot of one. Such a post counts
-  towards the day it was posted, and the day before too while that day's
-  cutoff had not passed, except a day the same message gives a result for. If any player has no result for a day with such a
-  post, the day is stopped for you to enter by hand instead of scoring them X.
+  forwarded message, which may be a screenshot of one.
+- Such a post counts towards the day it was posted, and towards each
+  earlier day whose cutoff had not passed, except a day the same message
+  gives a result for. If any player has no result for a day with such a
+  post, the day is stopped for you to enter by hand instead of scoring
+  them X.
 - Slack's preview of a link is not treated as an image.
 - A free Slack workspace hides older history. If part of the period to read
   is hidden, nothing is recorded and the error says so.

@@ -238,6 +238,11 @@ def _inline_header_author(line: str, lookup: Mapping[str, str]) -> str | None:
     return None
 
 
+def without_results(line: str) -> str:
+    """``line`` with everything that reads like a result taken out."""
+    return _RESULT_LIKE.sub(" ", line)
+
+
 def collect_result(
     line: str, author: str | None, found: dict[Share, None], unattributed: list[Unattributed]
 ) -> None:
