@@ -525,6 +525,14 @@ class CliSlackTests(SlackTestCase):
         self.assertIn("Nothing was recorded.", out)
         self.assertEqual(rounds.recorded_dates(self.league), [])
 
+    def test_a_skipped_date_inside_its_grace_period_does_not_delay_the_next_day(self):
+        source = SlackSource(CHANNEL, self.league.slack.users, self.START, skip_dates=(DAY,))
+        self.league = League(self.paths, PLAYERS, TOURNAMENT, slack=source)
+        self.messages = [share(player, 2021, 3) for player in PLAYERS]
+        _, plan = rounds.plan_from_slack(self.league, now=datetime(2026, 12, 31, 9))
+        self.assertEqual([day.date for day in plan.days], ["2026-12-31"])
+        self.assertIsNone(plan.waiting)
+
     def test_the_channel_is_read_from_the_day_before_the_first_open_day(self):
         self.slack("--yes")
         self.assertEqual(self.fetched, [(TOKEN, CHANNEL, datetime(2026, 12, 29))])

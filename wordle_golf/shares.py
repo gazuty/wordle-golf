@@ -271,6 +271,7 @@ def plan_days(
     grace_hours: float,
     unattributed: Sequence[Unattributed] = (),
     complete_from: str | None = None,
+    not_played: Collection[str] = (),
 ) -> Plan:
     """Decide which days can be recorded now, oldest first.
 
@@ -289,6 +290,10 @@ def plan_days(
     channel's history, not a selection of messages). Then a day with no posts
     is known to be empty, so it waits for its cutoff like any other day
     instead of being closed early by a later day that happens to be complete.
+
+    ``not_played`` are dates the league has taken out of play. They are never
+    planned and never waited for, so one still inside its grace period cannot
+    hold up a later day that is ready.
     """
     by_day: dict[str, dict[str, set[int]]] = {}
     for share in shares:
@@ -312,6 +317,7 @@ def plan_days(
         floor = before_start if latest is None else max(latest, before_start)
         if open_days:
             open_days = [*_gaps(floor, open_days[-1]), open_days[-1]]
+    open_days = [day for day in open_days if day not in not_played]
 
     days: list[DayPlan] = []
     waiting: Waiting | None = None

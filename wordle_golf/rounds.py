@@ -157,6 +157,7 @@ def plan_from_slack(
         recorded_dates=set(recorded),
         unattributed=parsed.unattributed,
         complete_from=source.start_date,
+        not_played=source.skip_dates,
         now=now,
         grace_hours=league.grace_hours,
     )

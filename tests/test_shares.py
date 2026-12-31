@@ -216,7 +216,17 @@ class ParseChatTextTests(unittest.TestCase):
 
 
 class PlanDaysTests(unittest.TestCase):
-    def plan(self, found, now, *, recorded=(), grace=12.0, unattributed=(), complete_from=None):
+    def plan(
+        self,
+        found,
+        now,
+        *,
+        recorded=(),
+        grace=12.0,
+        unattributed=(),
+        complete_from=None,
+        not_played=(),
+    ):
         return shares.plan_days(
             found,
             PLAYERS,
@@ -225,7 +235,18 @@ class PlanDaysTests(unittest.TestCase):
             grace_hours=grace,
             unattributed=unattributed,
             complete_from=complete_from,
+            not_played=not_played,
         )
+
+    def test_a_day_taken_out_of_play_does_not_hold_up_a_later_ready_day(self):
+        found = self.day(2021, Dmitri=4, Cara=4, Aj=3, Bo=2)  # 2026-12-31, everyone posted
+        # The 30th is empty and still inside its grace period: the 31st waits for it.
+        plan = self.plan(found, "2026-12-31T09:00", complete_from=DAY)
+        self.assertEqual((plan.days, plan.waiting.date), ((), DAY))
+        # Taken out of play, the 30th is neither waited for nor planned.
+        plan = self.plan(found, "2026-12-31T09:00", complete_from=DAY, not_played=[DAY])
+        self.assertEqual([day.date for day in plan.days], ["2026-12-31"])
+        self.assertIsNone(plan.waiting)
 
     def test_with_a_complete_source_an_empty_day_waits_for_its_own_cutoff(self):
         everyone = {"Dmitri": 4, "Cara": 4, "Aj": 3, "Bo": 2}
