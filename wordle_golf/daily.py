@@ -70,6 +70,15 @@ def build_parser(players: Sequence[str]) -> argparse.ArgumentParser:
         action="store_true",
         help="With --paste or --slack: record without asking for confirmation",
     )
+    parser.add_argument(
+        "--from-hour",
+        type=int,
+        choices=range(24),
+        metavar="HOUR",
+        help="With --slack, for a job run every hour: do nothing until HOUR (0-23) each day, "
+        "and nothing more once today is recorded and its scorecard posted. A day still open "
+        "from yesterday is checked at any hour.",
+    )
     parser.add_argument("--skip-tests", action="store_true", help="Skip the unit tests")
     parser.add_argument("--skip-commit", action="store_true", help="Do not commit (or push)")
     parser.add_argument("--skip-push", action="store_true", help="Do not push after the commit")
@@ -199,6 +208,8 @@ class Progress:
     recorded: list[str] = field(default_factory=list)
     # Days --slack could not score and left for hand entry.
     stops: list[shares.Stopped] = field(default_factory=list)
+    # Days recorded before this run whose scorecards are still to be posted.
+    owed: list[str] = field(default_factory=list)
 
 
 def check_arguments(
@@ -212,6 +223,8 @@ def check_arguments(
             parser.error("--paste and --slack take the dates and scores from the posts.")
     elif len(given) != players:
         parser.error("Give every player's score, or use --paste or --slack.")
+    if args.from_hour is not None and not args.slack:
+        parser.error("--from-hour only applies to --slack.")
     cli.check_paste_arguments(args, parser)
 
 
@@ -277,10 +290,11 @@ def build_steps(
         import_to_photos([paths.scorecard_png(date_value) for date_value in recorded])
 
     def post() -> None:
-        post_scorecards(league, recorded)
+        post_scorecards(league, sorted({*progress.owed, *recorded}))
 
-    # Posting is for the league that asked for it, and only for days read from
-    # the channel: a day typed in by hand may be a correction nobody should see twice.
+    # Posting is for the league that asked for it, and is done by the runs
+    # that read the channel: they also post a recent day that was entered by
+    # hand or whose post did not happen (``progress.owed``).
     posting = args.slack and league.slack is not None and league.slack.post_scorecards
     return [
         ("unit tests", not args.skip_tests, run_tests),
@@ -320,8 +334,13 @@ def run_steps(steps: list[Step], progress: Progress, league: League) -> int:
     """Run the wanted steps in order, stopping at the first failure with a summary."""
     recorded, planned = progress.recorded, progress.planned
     done: list[str] = []
+    nothing_new = False
     for position, (name, wanted, step) in enumerate(steps):
         if not wanted:
+            continue
+        if nothing_new and not (name == POSTING_STEP and progress.owed):
+            # No day was recorded: nothing to commit, push or share. A
+            # scorecard owed from an earlier run is still posted.
             continue
         try:
             step()
@@ -345,9 +364,9 @@ def run_steps(steps: list[Step], progress: Progress, league: League) -> int:
         done.append(name)
         if name == RECORDING_STEP:
             if not recorded:
-                # --paste or --slack found no day that is ready, or the answer was no:
-                # there is nothing to commit, push or share.
-                return 0
+                # --paste or --slack found no day that is ready, or the answer was no.
+                nothing_new = True
+                continue
             cli.print_leaderboard(league)
     return 0
 
@@ -375,6 +394,15 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
             return 1
 
     progress = Progress()
+    if args.slack:
+        progress.owed.extend(rounds.scorecards_owed(league))
+        if (
+            args.from_hour is not None
+            and not progress.owed
+            and not rounds.slack_check_due(league, args.from_hour)
+        ):
+            print("Nothing is due: the channel was not read.")
+            return 0
     status = run_steps(build_steps(args, league, given, progress), progress, league)
     recorded, stops = progress.recorded, progress.stops
     if status == 0 and stops:

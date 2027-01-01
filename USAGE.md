@@ -162,7 +162,9 @@ posts appear under your own name, because the token is yours. The app needs
 the `files:write` permission: add it under **OAuth & Permissions**, install
 the app again, and store the token again if Slack shows a new one.
 
-- Only days read from the channel are posted, never a day typed in by hand.
+- Posting is done by the runs that read the channel (`--slack`). A day
+  typed in by hand is not posted by that command, but the next `--slack` run
+  posts it, as below.
 - `--skip-post` leaves posting out for one run.
 - `wordle-golf.py --post DATE` posts a saved scorecard on its own, for a day
   entered by hand or after a failed post.
@@ -190,18 +192,30 @@ the app again, and store the token again if Slack shows a new one.
   the data directory's `.gitignore`); the daily run never commits it.
 - A day whose part of the channel's history Slack hides (a free workspace
   hides older posts) cannot be checked, so it cannot be posted by the tool.
-- A run posts only the days it recorded itself. A later run does not retry
-  a post that failed or was never reached: use `--post DATE`.
+- A `--slack` run posts the days it recorded, and also any day recorded in
+  the last two days for which no post was ever begun: a day entered by
+  hand, or one whose post failed for certain or was never reached. A post
+  that may have happened is not retried, and after two days a missing
+  scorecard is left to you and `--post DATE`.
 - The tool recognises its own scorecard posts by their file name and does
   not mistake them for a player's image. To remove one, delete the whole
   message, not only the file.
 
 ### Running it on a schedule (macOS)
 
-A launchd agent can run the daily command a few times a day. A day is
-recorded as soon as every player has posted, and otherwise at its cutoff, so
-running more often only makes the scorecard appear sooner. A sketch of
-`~/Library/LaunchAgents/NAME.plist` (use full paths):
+A launchd agent can run the daily command every hour. A day is recorded as
+soon as every player has posted, and otherwise at its cutoff. With
+`--from-hour 8` the hourly job is quiet when there is nothing to look for:
+
+- each day's checks begin at 8:00 and go on hourly until the day is recorded
+  and its scorecard posted;
+- then the channel is not read again until 8:00 the next morning;
+- a day still open from yesterday (someone has not posted and the cutoff
+  has not passed) is checked at every hour, through the night.
+
+A quiet run prints `Nothing is due: the channel was not read.` and does
+nothing else. A sketch of `~/Library/LaunchAgents/NAME.plist` (use full
+paths):
 
 ```xml
 <key>ProgramArguments</key>
@@ -209,12 +223,10 @@ running more often only makes the scorecard appear sooner. A sketch of
   <string>/path/to/wordle-golf/.venv/bin/python</string>
   <string>/path/to/wordle-golf/daily-run.py</string>
   <string>--slack</string><string>--yes</string><string>--skip-photos</string>
+  <string>--from-hour</string><string>8</string>
 </array>
 <key>StartCalendarInterval</key>
-<array>
-  <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>10</integer></dict>
-  <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>10</integer></dict>
-</array>
+<dict><key>Minute</key><integer>0</integer></dict>
 <key>StandardOutPath</key><string>/path/to/wordle-golf.log</string>
 <key>StandardErrorPath</key><string>/path/to/wordle-golf.log</string>
 ```

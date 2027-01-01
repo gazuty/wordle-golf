@@ -1205,6 +1205,107 @@ class DailySlackTests(SlackTestCase):
         self.assertEqual(status, 0)
         post.assert_not_called()
 
+    def hourly(self, moment, *argv):
+        self.at(moment)
+        self.fetched.clear()
+        return self.daily("--yes", "--skip-photos", "--from-hour", "8", *argv)
+
+    def test_before_the_hour_todays_checks_have_not_begun(self):
+        status, out, err = self.hourly("2026-12-30T07:00")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("Nothing is due: the channel was not read.", out)
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(rounds.recorded_dates(self.league), [])
+
+    def test_from_the_hour_the_channel_is_read_until_the_day_is_recorded(self):
+        self.messages = self.messages[:2]
+        for moment in ("2026-12-30T08:00", "2026-12-30T09:00"):
+            status, out, _ = self.hourly(moment)
+            self.assertEqual(status, 0)
+            self.assertIn("Waiting: 2026-12-30", out)
+            self.assertEqual(len(self.fetched), 1)
+        self.messages = [share(player, 2020, 4) for player in PLAYERS]
+        self.assertEqual(self.hourly("2026-12-30T10:00")[0], 0)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+        # Recorded: nothing more is looked for today, at any hour.
+        for moment in ("2026-12-30T11:00", "2026-12-30T23:00", "2026-12-31T07:00"):
+            status, out, _ = self.hourly(moment)
+            self.assertEqual(status, 0)
+            self.assertIn("Nothing is due", out)
+            self.assertEqual(self.fetched, [])
+        # Until the hour comes round the next morning.
+        self.hourly("2026-12-31T08:00")
+        self.assertEqual(len(self.fetched), 1)
+
+    def test_a_day_still_open_from_yesterday_is_checked_through_the_night(self):
+        self.messages = self.messages[:2]
+        status, out, _ = self.hourly("2026-12-31T03:00")
+        self.assertEqual(status, 0)
+        self.assertIn("Waiting: 2026-12-30", out)
+        self.assertEqual(len(self.fetched), 1)
+
+    def test_without_from_hour_every_run_reads_the_channel(self):
+        self.at("2026-12-30T07:00")
+        self.daily("--yes", "--skip-photos")
+        self.assertEqual(len(self.fetched), 1)
+
+    def test_a_scorecard_whose_post_failed_is_posted_by_the_next_run(self):
+        post = self.posting()
+        post.side_effect = slack.SlackError("Slack answered with HTTP 500. Nothing was posted.")
+        self.assertEqual(self.hourly("2026-12-30T10:00")[0], 1)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+        commits = len(self.log())
+        # The day is recorded, so only the scorecard is owed: it alone is posted.
+        post.side_effect = None
+        post.reset_mock()
+        status, out, err = self.hourly("2026-12-30T11:00")
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual([call.args[3] for call in post.call_args_list], [DAY])
+        self.assertIn(f"Posted the scorecard for {DAY}", out)
+        self.assertEqual(len(self.log()), commits)
+        # Posted: the next run has nothing to do.
+        post.reset_mock()
+        self.assertIn("Nothing is due", self.hourly("2026-12-30T12:00")[1])
+        post.assert_not_called()
+
+    def test_a_post_that_may_have_happened_is_not_retried(self):
+        post = self.posting()
+        post.side_effect = slack.PostUncertain("no clear answer")
+        self.assertEqual(self.hourly("2026-12-30T10:00")[0], 1)
+        post.reset_mock()
+        self.assertIn("Nothing is due", self.hourly("2026-12-30T11:00")[1])
+        post.assert_not_called()
+
+    def test_a_recent_day_entered_by_hand_is_posted_by_the_next_run(self):
+        post = self.posting()
+        self.at("2026-12-30T21:00")
+        with captured_output():
+            daily.main(
+                ["--skip-tests", "--skip-push", "--skip-photos", "--date", DAY]
+                + [f"--{player.lower()}=4" for player in PLAYERS],
+                league=self.league,
+            )
+        post.assert_not_called()
+        self.assertEqual(self.hourly("2026-12-30T22:00")[0], 0)
+        self.assertEqual([call.args[3] for call in post.call_args_list], [DAY])
+
+    def test_what_is_owed(self):
+        self.posting()
+        self.daily("--yes", "--skip-photos", "--skip-post")
+        at = datetime.fromisoformat
+        self.assertEqual(rounds.scorecards_owed(self.league, at("2026-12-31T09:00")), [DAY])
+        self.assertEqual(rounds.scorecards_owed(self.league, at("2027-01-01T23:00")), [DAY])
+        # After two days it is left to a person.
+        self.assertEqual(rounds.scorecards_owed(self.league, at("2027-01-02T00:00")), [])
+        # A league that does not post owes nothing.
+        quiet = League(self.paths, PLAYERS, TOURNAMENT, slack=SlackSource(CHANNEL, (), DAY))
+        self.assertEqual(rounds.scorecards_owed(quiet, at("2026-12-31T09:00")), [])
+        # Nor is a day owed once a post was begun.
+        record = self.paths.slack_post_record(DAY)
+        record.parent.mkdir(parents=True)
+        record.write_text("begun\n", encoding="utf-8")
+        self.assertEqual(rounds.scorecards_owed(self.league, at("2026-12-31T09:00")), [])
+
     def test_option_combinations(self):
         for argv, message in (
             (["--paste"], "--paste and --slack cannot be used together"),

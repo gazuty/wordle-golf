@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import random
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from wordle_golf import render, shares, slack, store
 from wordle_golf.commentary import generate_commentary
-from wordle_golf.league import League
+from wordle_golf.league import League, SlackSource
 from wordle_golf.scoring import (
     golf_score,
     normalize_attempts,
@@ -133,9 +133,7 @@ def plan_from_slack(
             "Slack user ID and a start date (see USAGE.md)."
         )
     recorded = recorded_dates(league)
-    first_open = date.fromisoformat(source.start_date)
-    if recorded:
-        first_open = max(first_open, date.fromisoformat(recorded[-1]) + timedelta(days=1))
+    first_open = _first_open_day(source, recorded)
     # A puzzle's day begins up to a day earlier here for players further east.
     oldest = datetime.combine(first_open - timedelta(days=1), time.min)
     # The clock is read before the channel: a cutoff that passes while Slack
@@ -162,6 +160,57 @@ def plan_from_slack(
         grace_hours=league.grace_hours,
     )
     return parsed, plan
+
+
+def _first_open_day(source: SlackSource, recorded: Sequence[str]) -> date:
+    """The earliest day that can still be recorded from the channel."""
+    first_open = date.fromisoformat(source.start_date)
+    if recorded:
+        first_open = max(first_open, date.fromisoformat(recorded[-1]) + timedelta(days=1))
+    return first_open
+
+
+# How far back a scheduled run looks for a recorded day whose scorecard was
+# never posted. Older ones are left to a person and ``--post``.
+_DAYS_A_POST_STAYS_OWED = 2
+
+
+def scorecards_owed(league: League, now: datetime | None = None) -> list[str]:
+    """Recent recorded days whose scorecards the league wants posted and no run has begun posting.
+
+    A day has no note of a post begun when it was entered by hand, when a run
+    ended before its posting step, or when its post failed for certain. A day
+    with a note is not owed: it was posted, or may have been, and only a
+    person can decide to post it again.
+    """
+    source = league.slack
+    if source is None or not source.post_scorecards:
+        return []
+    today = (now or datetime.now()).date()
+    earliest = max(source.start_date, (today - timedelta(days=_DAYS_A_POST_STAYS_OWED)).isoformat())
+    return [
+        day
+        for day in recorded_dates(league)
+        if day >= earliest and not league.paths.slack_post_record(day).exists()
+    ]
+
+
+def slack_check_due(league: League, from_hour: int, now: datetime | None = None) -> bool:
+    """Whether a scheduled run has any reason to read the channel now.
+
+    The day's checks begin at ``from_hour`` and end when the day is recorded.
+    A day left open from yesterday or earlier is checked at any hour, until
+    it is complete or its cutoff passes. Once today is recorded there is
+    nothing to look for until ``from_hour`` tomorrow.
+    """
+    source = league.slack
+    if source is None:
+        return True  # let the run itself report the missing section
+    now = now or datetime.now()
+    first_open = _first_open_day(source, recorded_dates(league))
+    if first_open < now.date():
+        return True
+    return first_open == now.date() and now.hour >= from_hour
 
 
 def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) -> bool:
