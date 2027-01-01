@@ -221,6 +221,9 @@ class Progress:
     stops: list[shares.Stopped] = field(default_factory=list)
     # Days recorded by an earlier run whose scorecards are still to be posted.
     owed: list[str] = field(default_factory=list)
+    # False for a run that only posts what is owed: it is not the hour to
+    # read the channel, so nothing is to be recorded.
+    recording: bool = True
 
 
 def check_arguments(
@@ -309,8 +312,8 @@ def build_steps(
         post_scorecards(league, sorted({*progress.owed, *recorded}))
 
     return [
-        ("unit tests", not args.skip_tests, run_tests),
-        (RECORDING_STEP, True, record),
+        ("unit tests", progress.recording and not args.skip_tests, run_tests),
+        (RECORDING_STEP, progress.recording, record),
         ("committed", not args.skip_commit, commit),
         ("pushed", not (args.skip_commit or args.skip_push), lambda: push_results(paths)),
         ("imported into Apple Photos", not args.skip_photos, share),
@@ -346,7 +349,7 @@ def run_steps(steps: list[Step], progress: Progress, league: League) -> int:
     """Run the wanted steps in order, stopping at the first failure with a summary."""
     recorded, planned = progress.recorded, progress.planned
     done: list[str] = []
-    nothing_new = False
+    nothing_new = not progress.recording
     for position, (name, wanted, step) in enumerate(steps):
         if not wanted:
             continue
@@ -413,18 +416,20 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
             # An unattended run makes good what an earlier one could not post.
             # A run that asks first posts only what the person just agreed to.
             progress.owed.extend(rounds.scorecards_owed(league))
-        quiet = (
-            args.from_hour is not None
-            and not progress.owed
-            and not rounds.slack_check_due(league, args.from_hour)
-        )
+        if args.from_hour is not None:
+            progress.recording = rounds.slack_check_due(league, args.from_hour)
     except cli.USER_ERRORS as exc:
         print(f"Error: {exc}", file=sys.stderr)
         print("Done: nothing.", file=sys.stderr)
         return 1
-    if quiet:
-        print("Nothing is due: the channel was not read.")
-        return 0
+    if not progress.recording:
+        if not progress.owed:
+            print("Nothing is due: the channel was not read.")
+            return 0
+        # Whether a scorecard is owed and whether it is time to look for
+        # results are separate questions: an owed post must not start the
+        # day's recording early.
+        print("Not yet time to look for results: posting what is owed.")
     status = run_steps(build_steps(args, league, given, progress), progress, league)
     recorded, stops = progress.recorded, progress.stops
     if status == 0 and stops:

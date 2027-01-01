@@ -3,6 +3,7 @@
 No test reaches Slack or the Keychain. The IDs and the token are made up.
 """
 
+import dataclasses
 import http.client
 import io
 import json
@@ -1277,6 +1278,46 @@ class DailySlackTests(SlackTestCase):
         self.assertIn("Nothing is due", self.hourly("2026-12-30T11:00")[1])
         post.assert_not_called()
 
+    def test_a_retry_before_the_hour_posts_and_does_not_start_recording_early(self):
+        post = self.posting()
+        post.side_effect = slack.SlackError("Slack answered with HTTP 500. Nothing was posted.")
+        self.hourly("2026-12-30T10:00")
+        post.side_effect = None
+        post.reset_mock()
+        # Everyone has already posted for the 31st, at three in the morning.
+        self.messages += [share(player, 2021, 3) for player in PLAYERS]
+        status, out, err = self.hourly("2026-12-31T03:00")
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("Not yet time to look for results: posting what is owed.", out)
+        self.assertEqual([call.args[3] for call in post.call_args_list], [DAY])
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+        # At the hour the day is recorded as usual.
+        self.hourly("2026-12-31T08:00")
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY, "2026-12-31"])
+
+    def test_a_day_nobody_played_stops_keeping_the_job_awake_after_its_cutoff(self):
+        # Nothing was ever recorded, so every day since the start is open.
+        # With two hours' grace a day closes at 2:00 the next morning, and is
+        # checked for two hours more.
+        league = dataclasses.replace(self.league, grace_hours=2)
+        for moment, due in (
+            ("2026-12-31T01:00", True),  # the 30th is still open
+            ("2026-12-31T03:00", True),  # just closed: the run that finds it so
+            ("2026-12-31T05:00", False),
+            ("2026-12-31T08:00", True),  # the 31st's own checks begin
+            ("2027-01-05T05:00", False),  # however many days lie unplayed
+            ("2027-01-05T08:00", True),
+        ):
+            with self.subTest(moment=moment):
+                now = datetime.fromisoformat(moment)
+                self.assertEqual(rounds.slack_check_due(league, 8, now), due)
+
+    def test_yesterday_is_waited_for_overnight_while_its_grace_period_runs(self):
+        # Twelve hours' grace: the 30th closes at noon on the 31st.
+        self.messages = []
+        self.hourly("2026-12-31T03:00")
+        self.assertEqual(len(self.fetched), 1)
+
     def test_a_day_entered_by_hand_is_left_for_its_owner_to_post(self):
         post = self.posting()
         self.at("2026-12-30T21:00")
@@ -1296,8 +1337,9 @@ class DailySlackTests(SlackTestCase):
         self.hourly("2026-12-30T10:00")
         status, _, err = self.hourly("2026-12-30T11:00")
         self.assertEqual(status, 1)
-        self.assertIn("Done: nothing new to record.", err)
-        self.assertNotIn("scores recorded", err)
+        # The day is recorded, so this run only posts: it has nothing to claim.
+        self.assertIn("Done: nothing.", err)
+        self.assertNotIn("recorded", err)
         self.assertIn("NOT done: scorecards posted in Slack.", err)
 
     def test_a_scorecard_stays_owed_however_long_it_takes(self):

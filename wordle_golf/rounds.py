@@ -198,24 +198,36 @@ def scorecards_owed(league: League) -> list[str]:
     return [day for day in days if not league.paths.slack_post_record(day).exists()]
 
 
+# An hourly job gets two runs at a day whose cutoff has just passed, in case
+# the first could not reach Slack.
+_CHECKS_AFTER_A_CUTOFF = timedelta(hours=2)
+
+
 def slack_check_due(league: League, from_hour: int, now: datetime | None = None) -> bool:
     """Whether a scheduled run has any reason to read the channel now.
 
     The day's checks begin at ``from_hour`` and end when the day is recorded.
-    A day left open from yesterday or earlier is checked at any hour, until
-    it is complete or its cutoff passes. Once today is recorded there is
-    nothing to look for until ``from_hour`` tomorrow.
+    A day left open from yesterday or earlier is checked at any hour until
+    its cutoff, and for a short while after it, so that a run finds it
+    closed and deals with it. After that it no longer keeps the job awake:
+    it was recorded, or nobody played it, or it is stopped for a person, and
+    in each case the checks of the following days still come across it.
+    Once today is recorded there is nothing to look for until ``from_hour``
+    tomorrow.
     """
     source = league.slack
     if source is None:
         return True  # let the run itself report the missing section
     now = now or datetime.now()
-    first_open = _first_open_day(source, recorded_dates(league))
-    while first_open.isoformat() in source.skip_dates:
-        first_open += timedelta(days=1)  # a day out of play is never waited for
-    if first_open < now.date():
-        return True
-    return first_open == now.date() and now.hour >= from_hour
+    day = _first_open_day(source, recorded_dates(league))
+    while day < now.date():
+        in_play = day.isoformat() not in source.skip_dates
+        closes = shares.cutoff_for(day.isoformat(), league.grace_hours)
+        if in_play and now < closes + _CHECKS_AFTER_A_CUTOFF:
+            return True
+        day += timedelta(days=1)
+    in_play = day.isoformat() not in source.skip_dates
+    return in_play and day == now.date() and now.hour >= from_hour
 
 
 def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) -> bool:

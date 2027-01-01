@@ -214,8 +214,12 @@ soon as every player has posted, and otherwise at its cutoff. With
   and its scorecard posted;
 - then the channel is not read again until 8:00 the next morning;
 - a day still open from yesterday or earlier is checked at every hour,
-  through the night, until it is recorded;
-- a scorecard still owed to the channel is tried again every hour.
+  through the night, until it is recorded or its cutoff has passed (a day
+  nobody played is given up two hours after its cutoff). With a grace period
+  of several hours this means that while yesterday is unrecorded the job
+  reads the channel at every hour;
+- a scorecard still owed to the channel is tried again every hour. Before
+  8:00 such a run only posts: it does not start recording the new day.
 
 A quiet run prints `Nothing is due: the channel was not read.` and does
 nothing else. A sketch of `~/Library/LaunchAgents/NAME.plist` (use full
