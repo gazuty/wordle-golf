@@ -6,6 +6,7 @@ No test reaches Slack or the Keychain. The IDs and the token are made up.
 import http.client
 import io
 import json
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -1276,7 +1277,7 @@ class DailySlackTests(SlackTestCase):
         self.assertIn("Nothing is due", self.hourly("2026-12-30T11:00")[1])
         post.assert_not_called()
 
-    def test_a_recent_day_entered_by_hand_is_posted_by_the_next_run(self):
+    def test_a_day_entered_by_hand_is_left_for_its_owner_to_post(self):
         post = self.posting()
         self.at("2026-12-30T21:00")
         with captured_output():
@@ -1285,26 +1286,63 @@ class DailySlackTests(SlackTestCase):
                 + [f"--{player.lower()}=4" for player in PLAYERS],
                 league=self.league,
             )
+        self.assertEqual(rounds.scorecards_owed(self.league), [])
+        self.assertIn("Nothing is due", self.hourly("2026-12-30T22:00")[1])
         post.assert_not_called()
-        self.assertEqual(self.hourly("2026-12-30T22:00")[0], 0)
+
+    def test_a_retry_that_fails_again_does_not_claim_to_have_recorded(self):
+        post = self.posting()
+        post.side_effect = slack.SlackError("Slack answered with HTTP 500. Nothing was posted.")
+        self.hourly("2026-12-30T10:00")
+        status, _, err = self.hourly("2026-12-30T11:00")
+        self.assertEqual(status, 1)
+        self.assertIn("Done: nothing new to record.", err)
+        self.assertNotIn("scores recorded", err)
+        self.assertIn("NOT done: scorecards posted in Slack.", err)
+
+    def test_a_scorecard_stays_owed_however_long_it_takes(self):
+        post = self.posting()
+        post.side_effect = slack.SlackError("Slack answered with HTTP 500. Nothing was posted.")
+        self.hourly("2026-12-30T10:00")
+        post.side_effect = None
+        post.reset_mock()
+        self.messages = []
+        self.assertEqual(self.hourly("2027-01-09T03:00")[0], 0)
         self.assertEqual([call.args[3] for call in post.call_args_list], [DAY])
 
-    def test_what_is_owed(self):
+    def test_with_skip_post_nothing_is_owed_and_the_job_goes_quiet(self):
+        post = self.posting()
+        self.assertEqual(self.hourly("2026-12-30T10:00", "--skip-post")[0], 0)
+        self.assertEqual(rounds.recorded_dates(self.league), [DAY])
+        self.assertIn("Nothing is due", self.hourly("2026-12-30T11:00", "--skip-post")[1])
+        self.assertIn("Nothing is due", self.hourly("2026-12-30T12:00")[1])
+        post.assert_not_called()
+
+    def test_a_run_that_asks_first_does_not_post_what_an_earlier_run_owed(self):
+        post = self.posting()
+        post.side_effect = slack.SlackError("Slack answered with HTTP 500. Nothing was posted.")
+        self.hourly("2026-12-30T10:00")
+        post.side_effect = None
+        post.reset_mock()
+        self.assertEqual(self.run_slack(daily.main, "--skip-tests", "--skip-push")[0], 0)
+        post.assert_not_called()
+
+    def test_a_database_that_cannot_be_read_is_reported_not_raised(self):
         self.posting()
-        self.daily("--yes", "--skip-photos", "--skip-post")
-        at = datetime.fromisoformat
-        self.assertEqual(rounds.scorecards_owed(self.league, at("2026-12-31T09:00")), [DAY])
-        self.assertEqual(rounds.scorecards_owed(self.league, at("2027-01-01T23:00")), [DAY])
-        # After two days it is left to a person.
-        self.assertEqual(rounds.scorecards_owed(self.league, at("2027-01-02T00:00")), [])
-        # A league that does not post owes nothing.
-        quiet = League(self.paths, PLAYERS, TOURNAMENT, slack=SlackSource(CHANNEL, (), DAY))
-        self.assertEqual(rounds.scorecards_owed(quiet, at("2026-12-31T09:00")), [])
-        # Nor is a day owed once a post was begun.
-        record = self.paths.slack_post_record(DAY)
-        record.parent.mkdir(parents=True)
-        record.write_text("begun\n", encoding="utf-8")
-        self.assertEqual(rounds.scorecards_owed(self.league, at("2026-12-31T09:00")), [])
+        with mock.patch.object(
+            rounds, "recorded_dates", side_effect=sqlite3.OperationalError("database is locked")
+        ):
+            status, _, err = self.hourly("2026-12-30T10:00")
+        self.assertEqual(status, 1)
+        self.assertIn("Error: database is locked", err)
+        self.assertIn("Done: nothing.", err)
+
+    def test_a_day_out_of_play_does_not_keep_the_job_checking_overnight(self):
+        source = SlackSource(CHANNEL, self.league.slack.users, self.START, skip_dates=(DAY,))
+        self.league = League(self.paths, PLAYERS, TOURNAMENT, slack=source)
+        self.assertIn("Nothing is due", self.hourly("2026-12-31T03:00")[1])
+        self.hourly("2026-12-31T08:00")
+        self.assertEqual(len(self.fetched), 1)
 
     def test_option_combinations(self):
         for argv, message in (

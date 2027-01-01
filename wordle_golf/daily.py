@@ -175,6 +175,17 @@ def commit_results(paths: Paths, dates: Sequence[str]) -> None:
     run_command(["git", "commit", "-m", message, "--", *files], cwd=paths.root)
 
 
+def will_post(args: argparse.Namespace, league: League) -> bool:
+    """Whether this run posts scorecards in Slack.
+
+    Posting is for the league that asked for it, and only for days read from
+    the channel: a day typed in by hand, or pasted into the chat by a person,
+    is theirs to post (``wordle-golf.py --post``).
+    """
+    asked = league.slack is not None and league.slack.post_scorecards
+    return bool(args.slack and asked and not args.skip_post)
+
+
 def post_scorecards(league: League, dates: Sequence[str]) -> None:
     """Post each recorded day's scorecard, oldest first, saying how far it got on a failure."""
     posted: list[str] = []
@@ -208,7 +219,7 @@ class Progress:
     recorded: list[str] = field(default_factory=list)
     # Days --slack could not score and left for hand entry.
     stops: list[shares.Stopped] = field(default_factory=list)
-    # Days recorded before this run whose scorecards are still to be posted.
+    # Days recorded by an earlier run whose scorecards are still to be posted.
     owed: list[str] = field(default_factory=list)
 
 
@@ -260,6 +271,7 @@ def build_steps(
     """
     recorded, planned, stops = progress.recorded, progress.planned, progress.stops
     paths = league.paths
+    posting = will_post(args, league)
 
     def record() -> None:
         before = rounds.recorded_dates(league)
@@ -282,6 +294,10 @@ def build_steps(
                 )
         finally:
             recorded.extend(dates_recorded_since(league, before, reached))
+            if posting:
+                # Noted before anything else can fail, so that a later run
+                # still knows these scorecards are to be posted.
+                rounds.owe_scorecards(league, recorded)
 
     def commit() -> None:
         commit_results(paths, recorded)
@@ -292,17 +308,13 @@ def build_steps(
     def post() -> None:
         post_scorecards(league, sorted({*progress.owed, *recorded}))
 
-    # Posting is for the league that asked for it, and is done by the runs
-    # that read the channel: they also post a recent day that was entered by
-    # hand or whose post did not happen (``progress.owed``).
-    posting = args.slack and league.slack is not None and league.slack.post_scorecards
     return [
         ("unit tests", not args.skip_tests, run_tests),
         (RECORDING_STEP, True, record),
         ("committed", not args.skip_commit, commit),
         ("pushed", not (args.skip_commit or args.skip_push), lambda: push_results(paths)),
         ("imported into Apple Photos", not args.skip_photos, share),
-        (POSTING_STEP, posting and not args.skip_post, post),
+        (POSTING_STEP, posting, post),
     ]
 
 
@@ -361,12 +373,14 @@ def run_steps(steps: list[Step], progress: Progress, league: League) -> int:
             print(f"Done: {', '.join(done) or 'nothing'}.", file=sys.stderr)
             print(f"NOT done: {', '.join(not_done)}.", file=sys.stderr)
             return 1
+        if name == RECORDING_STEP and not recorded:
+            # --paste or --slack found no day that is ready, or the answer was
+            # no. The summary must not say that scores were recorded.
+            done.append("nothing new to record")
+            nothing_new = True
+            continue
         done.append(name)
         if name == RECORDING_STEP:
-            if not recorded:
-                # --paste or --slack found no day that is ready, or the answer was no.
-                nothing_new = True
-                continue
             cli.print_leaderboard(league)
     return 0
 
@@ -394,15 +408,23 @@ def main(argv: Sequence[str] | None = None, league: League | None = None) -> int
             return 1
 
     progress = Progress()
-    if args.slack:
-        progress.owed.extend(rounds.scorecards_owed(league))
-        if (
+    try:
+        if will_post(args, league) and args.yes:
+            # An unattended run makes good what an earlier one could not post.
+            # A run that asks first posts only what the person just agreed to.
+            progress.owed.extend(rounds.scorecards_owed(league))
+        quiet = (
             args.from_hour is not None
             and not progress.owed
             and not rounds.slack_check_due(league, args.from_hour)
-        ):
-            print("Nothing is due: the channel was not read.")
-            return 0
+        )
+    except cli.USER_ERRORS as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        print("Done: nothing.", file=sys.stderr)
+        return 1
+    if quiet:
+        print("Nothing is due: the channel was not read.")
+        return 0
     status = run_steps(build_steps(args, league, given, progress), progress, league)
     recorded, stops = progress.recorded, progress.stops
     if status == 0 and stops:

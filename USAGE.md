@@ -162,10 +162,11 @@ posts appear under your own name, because the token is yours. The app needs
 the `files:write` permission: add it under **OAuth & Permissions**, install
 the app again, and store the token again if Slack shows a new one.
 
-- Posting is done by the runs that read the channel (`--slack`). A day
-  typed in by hand is not posted by that command, but the next `--slack` run
-  posts it, as below.
-- `--skip-post` leaves posting out for one run.
+- Only days read from the channel are posted, never a day typed in by hand
+  or recorded with `--paste`: those are yours to post, with `--post DATE`
+  or by pasting the scorecard.
+- `--skip-post` leaves posting out for one run. The days it records are not
+  posted by a later run either.
 - `wordle-golf.py --post DATE` posts a saved scorecard on its own, for a day
   entered by hand or after a failed post.
 - If Slack fails at the last moment, the error says the scorecard may or may
@@ -192,11 +193,13 @@ the app again, and store the token again if Slack shows a new one.
   the data directory's `.gitignore`); the daily run never commits it.
 - A day whose part of the channel's history Slack hides (a free workspace
   hides older posts) cannot be checked, so it cannot be posted by the tool.
-- A `--slack` run posts the days it recorded, and also any day recorded in
-  the last two days for which no post was ever begun: a day entered by
-  hand, or one whose post failed for certain or was never reached. A post
-  that may have happened is not retried, and after two days a missing
-  scorecard is left to you and `--post DATE`.
+- A run that records a day notes that its scorecard is owed
+  (`data/slack-posts/DATE.owed`). If the post then fails for certain, or the
+  run ends before reaching it, the next `--slack --yes` run posts it, and
+  goes on trying until it is up. A post that may have happened is not
+  retried: look in the channel, then use `--post DATE --again` if it is
+  missing. A run that asks before recording posts only the days you have
+  just agreed to.
 - The tool recognises its own scorecard posts by their file name and does
   not mistake them for a player's image. To remove one, delete the whole
   message, not only the file.
@@ -210,8 +213,9 @@ soon as every player has posted, and otherwise at its cutoff. With
 - each day's checks begin at 8:00 and go on hourly until the day is recorded
   and its scorecard posted;
 - then the channel is not read again until 8:00 the next morning;
-- a day still open from yesterday (someone has not posted and the cutoff
-  has not passed) is checked at every hour, through the night.
+- a day still open from yesterday or earlier is checked at every hour,
+  through the night, until it is recorded;
+- a scorecard still owed to the channel is tried again every hour.
 
 A quiet run prints `Nothing is due: the channel was not read.` and does
 nothing else. A sketch of `~/Library/LaunchAgents/NAME.plist` (use full
@@ -375,7 +379,8 @@ In order:
 4. `git push` from there
 5. import the day's PNG into Apple Photos
 6. with `--slack`, if the league has `post_scorecards` on: post each recorded
-   day's scorecard in the Slack channel
+   day's scorecard in the Slack channel (and, with `--yes`, any scorecard an
+   earlier run still owes)
 
 `daily-run.py --slack` takes the scores from the league's Slack channel (see
 "Recording from Slack") and otherwise behaves like `--paste` below, without

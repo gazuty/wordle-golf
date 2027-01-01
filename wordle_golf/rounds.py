@@ -170,29 +170,32 @@ def _first_open_day(source: SlackSource, recorded: Sequence[str]) -> date:
     return first_open
 
 
-# How far back a scheduled run looks for a recorded day whose scorecard was
-# never posted. Older ones are left to a person and ``--post``.
-_DAYS_A_POST_STAYS_OWED = 2
+def owe_scorecards(league: League, dates: Sequence[str]) -> None:
+    """Note that the scorecards of ``dates``, just recorded by a run that posts, are owed."""
+    for day in dates:
+        note = league.paths.slack_post_owed(day)
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.touch()
 
 
-def scorecards_owed(league: League, now: datetime | None = None) -> list[str]:
-    """Recent recorded days whose scorecards the league wants posted and no run has begun posting.
+def scorecards_owed(league: League) -> list[str]:
+    """The days whose scorecards a run undertook to post and no run has begun posting.
 
-    A day has no note of a post begun when it was entered by hand, when a run
-    ended before its posting step, or when its post failed for certain. A day
-    with a note is not owed: it was posted, or may have been, and only a
-    person can decide to post it again.
+    The note that one is owed is written when the day is recorded and never
+    removed, so a day stays owed, however long it takes, until a post of it
+    is begun. After that it is not owed: it was posted, or may have been, and
+    only a person can decide to post it again. A post that failed for
+    certain removes its own note of having begun, and the day is owed again.
     """
-    source = league.slack
-    if source is None or not source.post_scorecards:
+    folder = league.paths.slack_post_owed("x").parent
+    try:
+        names = [entry.name for entry in folder.iterdir()]
+    except FileNotFoundError:
         return []
-    today = (now or datetime.now()).date()
-    earliest = max(source.start_date, (today - timedelta(days=_DAYS_A_POST_STAYS_OWED)).isoformat())
-    return [
-        day
-        for day in recorded_dates(league)
-        if day >= earliest and not league.paths.slack_post_record(day).exists()
-    ]
+    days = sorted(
+        name.removesuffix(store.OWED_SUFFIX) for name in names if name.endswith(store.OWED_SUFFIX)
+    )
+    return [day for day in days if not league.paths.slack_post_record(day).exists()]
 
 
 def slack_check_due(league: League, from_hour: int, now: datetime | None = None) -> bool:
@@ -208,6 +211,8 @@ def slack_check_due(league: League, from_hour: int, now: datetime | None = None)
         return True  # let the run itself report the missing section
     now = now or datetime.now()
     first_open = _first_open_day(source, recorded_dates(league))
+    while first_open.isoformat() in source.skip_dates:
+        first_open += timedelta(days=1)  # a day out of play is never waited for
     if first_open < now.date():
         return True
     return first_open == now.date() and now.hour >= from_hour
