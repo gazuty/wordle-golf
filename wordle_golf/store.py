@@ -44,6 +44,10 @@ _SCHEMA = (
 )
 
 
+# What ends the name of a note that a scorecard is owed to Slack.
+OWED_SUFFIX = ".owed"
+
+
 @dataclass(frozen=True)
 class Paths:
     """Where a league keeps its data and generated scorecards (its data directory)."""
@@ -79,6 +83,10 @@ class Paths:
     def slack_post_record(self, date: str) -> Path:
         """The note that posting this date's scorecard in Slack was begun."""
         return self.data_dir / "slack-posts" / date
+
+    def slack_post_owed(self, date: str) -> Path:
+        """The note that a scheduled run recorded this date and owes its scorecard to Slack."""
+        return self.data_dir / "slack-posts" / f"{date}{OWED_SUFFIX}"
 
 
 @dataclass(frozen=True)

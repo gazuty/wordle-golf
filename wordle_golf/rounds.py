@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import random
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from wordle_golf import render, shares, slack, store
 from wordle_golf.commentary import generate_commentary
-from wordle_golf.league import League
+from wordle_golf.league import League, SlackSource
 from wordle_golf.scoring import (
     golf_score,
     normalize_attempts,
@@ -133,9 +133,7 @@ def plan_from_slack(
             "Slack user ID and a start date (see USAGE.md)."
         )
     recorded = recorded_dates(league)
-    first_open = date.fromisoformat(source.start_date)
-    if recorded:
-        first_open = max(first_open, date.fromisoformat(recorded[-1]) + timedelta(days=1))
+    first_open = _first_open_day(source, recorded)
     # A puzzle's day begins up to a day earlier here for players further east.
     oldest = datetime.combine(first_open - timedelta(days=1), time.min)
     # The clock is read before the channel: a cutoff that passes while Slack
@@ -162,6 +160,74 @@ def plan_from_slack(
         grace_hours=league.grace_hours,
     )
     return parsed, plan
+
+
+def _first_open_day(source: SlackSource, recorded: Sequence[str]) -> date:
+    """The earliest day that can still be recorded from the channel."""
+    first_open = date.fromisoformat(source.start_date)
+    if recorded:
+        first_open = max(first_open, date.fromisoformat(recorded[-1]) + timedelta(days=1))
+    return first_open
+
+
+def owe_scorecards(league: League, dates: Sequence[str]) -> None:
+    """Note that the scorecards of ``dates``, just recorded by a run that posts, are owed."""
+    for day in dates:
+        note = league.paths.slack_post_owed(day)
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.touch()
+
+
+def scorecards_owed(league: League) -> list[str]:
+    """The days whose scorecards a run undertook to post and no run has begun posting.
+
+    The note that one is owed is written when the day is recorded and never
+    removed, so a day stays owed, however long it takes, until a post of it
+    is begun. After that it is not owed: it was posted, or may have been, and
+    only a person can decide to post it again. A post that failed for
+    certain removes its own note of having begun, and the day is owed again.
+    """
+    folder = league.paths.slack_post_owed("x").parent
+    try:
+        names = [entry.name for entry in folder.iterdir()]
+    except FileNotFoundError:
+        return []
+    days = sorted(
+        name.removesuffix(store.OWED_SUFFIX) for name in names if name.endswith(store.OWED_SUFFIX)
+    )
+    return [day for day in days if not league.paths.slack_post_record(day).exists()]
+
+
+# An hourly job gets two runs at a day whose cutoff has just passed, in case
+# the first could not reach Slack.
+_CHECKS_AFTER_A_CUTOFF = timedelta(hours=2)
+
+
+def slack_check_due(league: League, from_hour: int, now: datetime | None = None) -> bool:
+    """Whether a scheduled run has any reason to read the channel now.
+
+    The day's checks begin at ``from_hour`` and end when the day is recorded.
+    A day left open from yesterday or earlier is checked at any hour until
+    its cutoff, and for a short while after it, so that a run finds it
+    closed and deals with it. After that it no longer keeps the job awake:
+    it was recorded, or nobody played it, or it is stopped for a person, and
+    in each case the checks of the following days still come across it.
+    Once today is recorded there is nothing to look for until ``from_hour``
+    tomorrow.
+    """
+    source = league.slack
+    if source is None:
+        return True  # let the run itself report the missing section
+    now = now or datetime.now()
+    day = _first_open_day(source, recorded_dates(league))
+    while day < now.date():
+        in_play = day.isoformat() not in source.skip_dates
+        closes = shares.cutoff_for(day.isoformat(), league.grace_hours)
+        if in_play and now < closes + _CHECKS_AFTER_A_CUTOFF:
+            return True
+        day += timedelta(days=1)
+    in_play = day.isoformat() not in source.skip_dates
+    return in_play and day == now.date() and now.hour >= from_hour
 
 
 def post_scorecard_to_slack(league: League, day: str, *, again: bool = False) -> bool:

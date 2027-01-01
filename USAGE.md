@@ -162,8 +162,11 @@ posts appear under your own name, because the token is yours. The app needs
 the `files:write` permission: add it under **OAuth & Permissions**, install
 the app again, and store the token again if Slack shows a new one.
 
-- Only days read from the channel are posted, never a day typed in by hand.
-- `--skip-post` leaves posting out for one run.
+- Only days read from the channel are posted, never a day typed in by hand
+  or recorded with `--paste`: those are yours to post, with `--post DATE`
+  or by pasting the scorecard.
+- `--skip-post` leaves posting out for one run. The days it records are not
+  posted by a later run either.
 - `wordle-golf.py --post DATE` posts a saved scorecard on its own, for a day
   entered by hand or after a failed post.
 - If Slack fails at the last moment, the error says the scorecard may or may
@@ -190,18 +193,37 @@ the app again, and store the token again if Slack shows a new one.
   the data directory's `.gitignore`); the daily run never commits it.
 - A day whose part of the channel's history Slack hides (a free workspace
   hides older posts) cannot be checked, so it cannot be posted by the tool.
-- A run posts only the days it recorded itself. A later run does not retry
-  a post that failed or was never reached: use `--post DATE`.
+- A run that records a day notes that its scorecard is owed
+  (`data/slack-posts/DATE.owed`). If the post then fails for certain, or the
+  run ends before reaching it, the next `--slack --yes` run posts it, and
+  goes on trying until it is up. A post that may have happened is not
+  retried: look in the channel, then use `--post DATE --again` if it is
+  missing. A run that asks before recording posts only the days you have
+  just agreed to.
 - The tool recognises its own scorecard posts by their file name and does
   not mistake them for a player's image. To remove one, delete the whole
   message, not only the file.
 
 ### Running it on a schedule (macOS)
 
-A launchd agent can run the daily command a few times a day. A day is
-recorded as soon as every player has posted, and otherwise at its cutoff, so
-running more often only makes the scorecard appear sooner. A sketch of
-`~/Library/LaunchAgents/NAME.plist` (use full paths):
+A launchd agent can run the daily command every hour. A day is recorded as
+soon as every player has posted, and otherwise at its cutoff. With
+`--from-hour 8` the hourly job is quiet when there is nothing to look for:
+
+- each day's checks begin at 8:00 and go on hourly until the day is recorded
+  and its scorecard posted;
+- then the channel is not read again until 8:00 the next morning;
+- a day still open from yesterday or earlier is checked at every hour,
+  through the night, until it is recorded or its cutoff has passed (a day
+  nobody played is given up two hours after its cutoff). With a grace period
+  of several hours this means that while yesterday is unrecorded the job
+  reads the channel at every hour;
+- a scorecard still owed to the channel is tried again every hour. Before
+  8:00 such a run only posts: it does not start recording the new day.
+
+A quiet run prints `Nothing is due: the channel was not read.` and does
+nothing else. A sketch of `~/Library/LaunchAgents/NAME.plist` (use full
+paths):
 
 ```xml
 <key>ProgramArguments</key>
@@ -209,12 +231,10 @@ running more often only makes the scorecard appear sooner. A sketch of
   <string>/path/to/wordle-golf/.venv/bin/python</string>
   <string>/path/to/wordle-golf/daily-run.py</string>
   <string>--slack</string><string>--yes</string><string>--skip-photos</string>
+  <string>--from-hour</string><string>8</string>
 </array>
 <key>StartCalendarInterval</key>
-<array>
-  <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>10</integer></dict>
-  <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>10</integer></dict>
-</array>
+<dict><key>Minute</key><integer>0</integer></dict>
 <key>StandardOutPath</key><string>/path/to/wordle-golf.log</string>
 <key>StandardErrorPath</key><string>/path/to/wordle-golf.log</string>
 ```
@@ -363,7 +383,8 @@ In order:
 4. `git push` from there
 5. import the day's PNG into Apple Photos
 6. with `--slack`, if the league has `post_scorecards` on: post each recorded
-   day's scorecard in the Slack channel
+   day's scorecard in the Slack channel (and, with `--yes`, any scorecard an
+   earlier run still owes)
 
 `daily-run.py --slack` takes the scores from the league's Slack channel (see
 "Recording from Slack") and otherwise behaves like `--paste` below, without
